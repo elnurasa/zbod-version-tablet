@@ -2,6 +2,13 @@
 
 Notable implemented features, in the order the codebase evolved. Dates reflect the working session in which each change was made.
 
+## 2026-11-23 — Strategic Overview: one table for everyone
+
+- The Strategic Overview on the landing page is no longer kept per C-level and area. Every account (admin, HRBP, CxO) sees the same single table, and the C-level picker is gone. Only the admin edits it.
+- It is saved as one shared row (`strategic_overview_all`) in `landing_box_settings`. The existing access rules already let every signed-in account read that row and only the admin write it, so no SQL change is needed.
+- Nothing already entered is changed or deleted: the per-C-level tables stay in the database exactly as they are, and are simply no longer shown.
+- One-time step for the admin: until a shared table exists, the admin sees the earlier C-level tables to pick from and a **Use this table for everyone** button (with a confirmation). The chosen table is copied exactly (title, column headings, years, every row and value). After that nobody sees a picker. Other accounts see "The strategic overview has not been set up yet" until the admin has done this.
+
 ## 2026-11-18 — New Workshop, Phase 2: managers and professionals of sub-functions never exceed the parent's
 
 - A parent's sub-functions take their managers, and in the same way their professionals, out of the parent's own Proposed Managers / Proposed Professionals. Together they cannot hold more of either than the parent has. A number that would break this is **not saved**: the box goes back to what it was, and a red message says why ("No managers left in COE: all 4 are already allocated to its sub-functions", or "Only 2 professionals left in COE: it has 10, and 8 are already allocated to its other sub-functions").

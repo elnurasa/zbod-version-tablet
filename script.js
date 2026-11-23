@@ -126,6 +126,7 @@ const LS = {
   aaaCards: 'zbod_aaa_cards',
   aaaTitles: 'zbod_aaa_titles',
   strategicOverviews: 'zbod_strategic_overviews',
+  strategicOverviewAll: 'zbod_strategic_overview_all',
   signedInEmail: 'zbod_signed_in_email',
   users: 'zbod_users',
 };
@@ -1671,6 +1672,36 @@ function setStrategicOverview(cxoId, area, so) {
   }
 }
 
+// ONE Strategic Overview for everybody: every account (admin, HRBP, CxO) reads the same table and only
+// the admin edits it. It is kept as its own landing_box_settings row, box_id = 'strategic_overview_all'.
+// That id is not a C-level's profile id, so the existing access rules already let every signed-in
+// account read it while only the admin may write it -- no database change is needed.
+// The earlier per-C-level sets (above) are never changed or deleted; they are only offered to the
+// admin, once, to pick the table everyone will see (see adoptStrategicOverview).
+const SHARED_STRATEGIC_OVERVIEW_BOX = 'strategic_overview_all';
+function getSharedStrategicOverview() {
+  const so = lsGet(LS.strategicOverviewAll, null);
+  return so && typeof so === 'object' && Array.isArray(so.columns) && Array.isArray(so.rows) ? so : null;
+}
+function setSharedStrategicOverview(so) {
+  lsSet(LS.strategicOverviewAll, so);
+  if (window.zbodSupabase && window.zbodSupabase.supabaseAvailable) {
+    try {
+      window.zbodSupabase.sbSaveLandingBox({
+        box_id: SHARED_STRATEGIC_OVERVIEW_BOX,
+        title: 'STRATEGIC OVERVIEW',
+        content: JSON.stringify(so),
+        position_order: 811,
+      });
+    } catch (e) { console.warn('Supabase strategic overview sync failed:', e); }
+  }
+}
+// The earlier per-C-level tables that have something saved, for the admin to choose from.
+function getStrategicOverviewSeedOptions() {
+  if (!isCurrentUserAdmin()) return [];
+  return getStrategicOverviewOptions().filter(o => getStrategicOverview(o.cxoId, o.area));
+}
+
 // The (CxO, area) pairs this account may look at, in picker order.
 //   admin — all of them
 //   CxO   — their own areas
@@ -1811,6 +1842,13 @@ async function loadFromSupabase() {
           // content is a { [area]: overview } map. Checked before the switch below, which still
           // handles the legacy company-wide 'strategic_overview' row (no trailing underscore, so
           // the two never collide).
+          if (box_id === SHARED_STRATEGIC_OVERVIEW_BOX) {
+            try {
+              const parsed = JSON.parse(content || 'null');
+              if (parsed && typeof parsed === 'object' && Array.isArray(parsed.columns) && Array.isArray(parsed.rows)) lsSet(LS.strategicOverviewAll, parsed);
+            } catch(e) {}
+            return;
+          }
           if (box_id && box_id.startsWith('strategic_overview_')) {
             const cxoId = box_id.slice('strategic_overview_'.length);
             try {
@@ -2014,6 +2052,11 @@ function buildLandingBoxesFromLocalStorage() {
       boxes.push({ box_id: 'metrics_' + divId, title: 'AS-IS Metrics', content: JSON.stringify(allMetrics[divId]), position_order: 9100 });
     }
   });
+
+  const sharedSo = getSharedStrategicOverview();
+  if (sharedSo && isCurrentUserAdmin()) {
+    boxes.push({ box_id: SHARED_STRATEGIC_OVERVIEW_BOX, title: 'STRATEGIC OVERVIEW', content: JSON.stringify(sharedSo), position_order: 811 });
+  }
 
   const strategicOverviews = getStrategicOverviews();
   Object.keys(strategicOverviews).forEach(cxoId => {
@@ -3104,19 +3147,24 @@ function renderLanding() {
     </div>`;
   }
 
-  // Strategic Overview — the one block on this page that is NOT company-wide. The admin keeps a
-  // separate set of targets for each C-level and, within that, for each area they are responsible
-  // for; getStrategicOverviewOptions() decides which of those pairs this account may look at.
-  const soOptions = getStrategicOverviewOptions();
+  // Strategic Overview — one table, the same for every account. Only the admin edits it.
+  // Until the admin has chosen the table (one step: "Use this table for everyone"), the earlier
+  // per-C-level tables are offered to the admin only, to pick from. They are never changed.
+  const sharedSo = getSharedStrategicOverview();
+  const soSetup = !sharedSo && isCurrentUserAdmin();
+  const soOptions = soSetup ? getStrategicOverviewSeedOptions() : [];
   const soKeyOf = (o) => o.cxoId + '::' + o.area;
-  const soOption = soOptions.find(o => soKeyOf(o) === state.strategicOverviewKey) || soOptions[0] || null;
-  const strategicOverview = soOption ? getStrategicOverview(soOption.cxoId, soOption.area) : null;
-  const soCanEdit = canEditStrategicOverview(soOption);
+  const soOption = soSetup ? (soOptions.find(o => soKeyOf(o) === state.strategicOverviewKey) || soOptions[0] || null) : null;
+  const strategicOverview = sharedSo || (soOption ? getStrategicOverview(soOption.cxoId, soOption.area) : null);
+  const soCanEdit = isCurrentUserAdmin() && (!!sharedSo || (soSetup && !soOption));
   const soTitle = (strategicOverview && strategicOverview.title) || 'STRATEGIC OVERVIEW';
   const soSubtitle = (strategicOverview && strategicOverview.subtitle) || STRATEGIC_OVERVIEW_SUBTITLE;
 
   function strategicOverviewEditBtn() {
-    if (!soCanEdit || !soOption) return '';
+    if (soSetup && soOption && state.landingEditing !== 'strategicOverview') {
+      return `<button onclick="app.adoptStrategicOverview()" class="zbod-btn-primary" style="padding:6px 12px;font-size:11px;">${ICONS.checkCircle} Use this table for everyone</button>`;
+    }
+    if (!soCanEdit) return '';
     if (state.landingEditing === 'strategicOverview') {
       return `<button onclick="app.saveStrategicOverview()" class="zbod-btn-primary" style="padding:6px 12px;font-size:11px;">${ICONS.save} Save</button>
               <button onclick="app.cancelStrategicOverviewEdit()" class="zbod-btn-secondary" style="padding:6px 12px;font-size:11px;">${ICONS.x} Cancel</button>`;
@@ -3124,11 +3172,10 @@ function renderLanding() {
     return `<button onclick="app.editStrategicOverview()" class="zbod-btn-secondary" style="padding:6px 12px;font-size:11px;">${ICONS.edit} Edit</button>`;
   }
 
-  // Every (C-level, area) pair this account may see gets its own option, so a C-level holding two
-  // areas appears twice and each set of numbers is filled in and read separately. Hidden while
-  // editing, so switching mid-edit can't silently discard the draft.
+  // Only the admin, and only until the shared table has been chosen: the earlier C-level tables to
+  // pick from. Once it is chosen nobody sees a picker.
   function strategicOverviewPicker() {
-    if (!soOption || soOptions.length <= 1 || state.landingEditing === 'strategicOverview') return '';
+    if (!soSetup || !soOption || soOptions.length <= 1 || state.landingEditing === 'strategicOverview') return '';
     return `<select class="zbod-select" onchange="app.selectStrategicOverviewOption(this.value)" style="padding:6px 10px;font-size:12px;max-width:300px;">
       ${soOptions.map(o => `<option value="${escHtml(soKeyOf(o))}" ${soKeyOf(o) === soKeyOf(soOption) ? 'selected' : ''}>${escHtml(o.label)}</option>`).join('')}
     </select>`;
@@ -3139,10 +3186,8 @@ function renderLanding() {
     let html = '';
     const soNote = (text) => `<p style="font-size:13px;color:#6b7280;padding:16px 0;">${text}</p>`;
 
-    if (!soOption) {
-      return soNote(isCurrentUserAdmin()
-        ? 'No C-level accounts with an area of responsibility yet. Add one from Manage Users to start entering strategic targets.'
-        : 'No strategic targets are available to your account yet. Please contact the administrator.');
+    if (!sharedSo && !soSetup) {
+      return soNote('The strategic overview has not been set up yet. Please contact the administrator.');
     }
 
     if (state.landingEditing === 'strategicOverview') {
@@ -3168,12 +3213,11 @@ function renderLanding() {
       return html;
     }
 
-    // Deliberately blank rather than falling back to another structure's (or the old company-wide)
-    // figures — showing numbers that were never entered for THIS structure would be misread as its
-    // own targets.
     if (!so) {
-      return soNote(`No strategic targets have been entered for <strong>${escHtml(soOption.cxoName)}</strong> &mdash; <strong>${escHtml(soOption.area)}</strong> yet.`
-        + (soCanEdit ? ' Use Edit to add them.' : ''));
+      return soNote('No strategic targets have been entered yet.' + (soCanEdit ? ' Use Edit to add them.' : ''));
+    }
+    if (soSetup && soOption) {
+      html += soNote(`Choose the table everyone will see. This is the table of <strong>${escHtml(soOption.cxoName)}</strong> &mdash; <strong>${escHtml(soOption.area)}</strong>. The other C-level tables stay saved but are no longer shown.`);
     }
 
     html += `<div class="strategic-table-wrap"><table class="strategic-table"><thead><tr>`;
@@ -6919,25 +6963,49 @@ const app = {
   // Which (C-level, area) pair the Strategic Overview block shows. The value is validated against
   // the options this account may actually see, so a hand-typed key cannot reach someone else's.
   selectStrategicOverviewOption(key) {
-    const opts = getStrategicOverviewOptions();
-    if (!opts.some(o => o.cxoId + '::' + o.area === key)) return;
+    const opts = getStrategicOverviewSeedOptions();
+    if (getSharedStrategicOverview() || !opts.some(o => o.cxoId + '::' + o.area === key)) return;
     state.strategicOverviewKey = key;
     renderLanding();
   },
 
   _currentStrategicOverviewOption() {
-    const opts = getStrategicOverviewOptions();
+    const opts = getStrategicOverviewSeedOptions();
     return opts.find(o => o.cxoId + '::' + o.area === state.strategicOverviewKey) || opts[0] || null;
   },
 
-  editStrategicOverview() {
+  // Admin: make the table currently shown the one everybody sees. It is copied exactly (title,
+  // column headings, every row and value); the C-level table it came from is left as it is.
+  adoptStrategicOverview() {
+    if (!isCurrentUserAdmin()) { toast('Admin only', { type: 'error' }); return; }
+    if (getSharedStrategicOverview()) return;
     const opt = this._currentStrategicOverviewOption();
-    if (!opt) { toast('No C-level area selected', { type: 'error' }); return; }
-    if (!canEditStrategicOverview(opt)) { toast('Admin only', { type: 'error' }); return; }
-    // An area with nothing saved yet opens on the standard metric names with empty values, so the
-    // editor never seeds it with figures belonging to another area or another C-level.
-    const so = getStrategicOverview(opt.cxoId, opt.area) || blankStrategicOverview();
-    state.strategicOverviewKey = opt.cxoId + '::' + opt.area;
+    if (!opt) return;
+    showConfirmDialog({
+      title: 'Use this table for everyone?',
+      message: `Every user will see the strategic overview of ${opt.cxoName} \u2014 ${opt.area}, and only that table. The tables of the other C-levels stay saved but are no longer shown.`,
+      confirmLabel: 'Use for everyone',
+      cancelLabel: 'Cancel',
+      onConfirmAttr: 'app.applyAdoptStrategicOverview()',
+    });
+  },
+
+  applyAdoptStrategicOverview() {
+    if (!isCurrentUserAdmin()) { toast('Admin only', { type: 'error' }); return; }
+    if (getSharedStrategicOverview()) return;
+    const opt = this._currentStrategicOverviewOption();
+    const src = opt && getStrategicOverview(opt.cxoId, opt.area);
+    if (!src) return;
+    setSharedStrategicOverview(JSON.parse(JSON.stringify(src)));
+    state.strategicOverviewKey = null;
+    renderLanding();
+    toast('Strategic overview is now the same for everyone');
+  },
+
+  editStrategicOverview() {
+    if (!isCurrentUserAdmin()) { toast('Admin only', { type: 'error' }); return; }
+    // Nothing saved yet opens on the standard metric names with empty values.
+    const so = getSharedStrategicOverview() || blankStrategicOverview();
     state.landingEditing = 'strategicOverview';
     state.landingDrafts = {
       so_title: so.title,
@@ -6949,22 +7017,20 @@ const app = {
   },
 
   saveStrategicOverview() {
-    const opt = this._currentStrategicOverviewOption();
-    if (!opt) { toast('No C-level area selected', { type: 'error' }); return; }
-    if (!canEditStrategicOverview(opt)) { toast('Admin only', { type: 'error' }); return; }
-    const existing = getStrategicOverview(opt.cxoId, opt.area) || blankStrategicOverview();
+    if (!isCurrentUserAdmin()) { toast('Admin only', { type: 'error' }); return; }
+    const existing = getSharedStrategicOverview() || blankStrategicOverview();
     const so = {
       title: state.landingDrafts['so_title'] !== undefined ? state.landingDrafts['so_title'] : existing.title,
       subtitle: state.landingDrafts['so_subtitle'] !== undefined ? state.landingDrafts['so_subtitle'] : existing.subtitle,
       columns: state.landingDrafts['so_cols'] !== undefined ? state.landingDrafts['so_cols'] : existing.columns,
       rows: state.landingDrafts['so_rows'] !== undefined ? state.landingDrafts['so_rows'] : existing.rows,
     };
-    setStrategicOverview(opt.cxoId, opt.area, so);
+    setSharedStrategicOverview(so);
 
     state.landingEditing = null;
     state.landingDrafts = {};
     renderLanding();
-    toast(`Strategic overview saved for ${opt.cxoName} — ${opt.area}`);
+    toast('Strategic overview saved');
   },
 
   cancelStrategicOverviewEdit() {
