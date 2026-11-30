@@ -2798,7 +2798,7 @@ select.metric-input-field { appearance: auto; cursor: pointer; }
 .metric-text-row { display: flex; align-items: center; gap: 8px; }
 .metric-text-row .metric-input-field { flex: 1; min-width: 0; }
 .metric-input-field[readonly] { cursor: pointer; }
-.metric-read-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 9px 14px; border: 1.5px solid rgba(15, 60, 118, 0.25); border-radius: 8px; background: #fff; color: #0F3C76; font-size: 13px; font-weight: 700; cursor: pointer; }
+.metric-read-btn { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; min-width: 40px; min-height: 40px; padding: 0 11px; border: 1.5px solid rgba(15, 60, 118, 0.25); border-radius: 8px; background: #fff; color: #0F3C76; font-size: 13px; font-weight: 700; cursor: pointer; }
 .metric-read-btn:hover { background: rgba(15, 60, 118, 0.06); }
 .metric-read-btn[hidden] { display: none; }
 .metric-reader { position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(16, 24, 40, 0.45); }

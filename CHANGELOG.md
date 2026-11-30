@@ -2,6 +2,11 @@
 
 Notable implemented features, in the order the codebase evolved. Dates reflect the working session in which each change was made.
 
+## 2026-11-30 — Long-text button and scroll button
+
+- The button that opens a long AS-IS metric text is now an icon only (two arrows pointing outward), without the word "Read". "Read full text" remains as its tooltip.
+- The scroll button in Current Functions follows the scroll direction: scrolling down it says "Jump to bottom", scrolling up it says "Back to top", and a click goes to that end of the page.
+
 ## 2026-11-30 — C-level account: full access to workshops
 
 - A C-level account has full access to the workshops of the structures assigned to it: start (New Workshop or AS-IS Baseline), resume, edit, complete, submit for HR review, **Edit as new version**, and delete (the delete button is now shown to it too).

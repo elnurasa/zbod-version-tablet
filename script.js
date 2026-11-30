@@ -4222,7 +4222,7 @@ async function renderWorkspace() {
     const lines = /[\r\n]/.test(val);
     const handler = custom ? 'updateMetricCustom' : 'updateMetric';
     const multi = lines && !disabledAttr ? ` readonly title="This text has several lines. It is edited in the Read window." onclick="app.openMetricReader(${idx}, ${custom}, true)"` : '';
-    return `<div class="metric-text-row${extraClass}"><input class="metric-input-field" value="${escHtml(val.replace(/\s*[\r\n]+\s*/g, ' '))}" oninput="app.${handler}(${idx}, this.value);if(this.nextElementSibling)this.nextElementSibling.hidden=!this.value.trim()" placeholder=""${disabledAttr}${multi}><button type="button" class="metric-read-btn" onclick="app.openMetricReader(${idx}, ${custom})"${val.trim() ? '' : ' hidden'}>${ICONS.eye}<span>Read</span></button></div>`;
+    return `<div class="metric-text-row${extraClass}"><input class="metric-input-field" value="${escHtml(val.replace(/\s*[\r\n]+\s*/g, ' '))}" oninput="app.${handler}(${idx}, this.value);if(this.nextElementSibling)this.nextElementSibling.hidden=!this.value.trim()" placeholder=""${disabledAttr}${multi}><button type="button" class="metric-read-btn" onclick="app.openMetricReader(${idx}, ${custom})" title="Read full text" aria-label="Read full text"${val.trim() ? '' : ' hidden'}>${ICONS.max2}</button></div>`;
   };
 
   let metricsHtml = `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">`;
@@ -4339,17 +4339,32 @@ function renderMetricReader() {
 }
 
 // Structure page: Current Functions (AS-IS Baseline) can be very long, so while the reader is in it a
-// button at the bottom of the screen jumps to the end of the page. It hides at the top of the page,
-// once the end is reached, and on every other page.
+// button at the bottom of the screen jumps to an end of the page, following the way the reader is
+// scrolling: down -> "Jump to bottom", up -> "Back to top". It hides outside that section, once the end it
+// points to is reached, and on every other page.
+let asIsScrollUp = false;
+let asIsScrollLastY = 0;
+let asIsScrollShownDir = null;
+const asIsScrollLabel = up => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">${up
+  ? '<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>'
+  : '<line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/>'}</svg><span>${up ? 'Back to top' : 'Jump to bottom'}</span>`;
 function updateAsIsScrollDown() {
   const btn = document.getElementById('asis-scroll-down');
   if (!btn || !btn.classList) return;
+  const y = window.scrollY || 0;
+  // a move of a pixel or two (touch screens jitter) does not change the direction
+  if (Math.abs(y - asIsScrollLastY) > 2) { asIsScrollUp = y < asIsScrollLastY; asIsScrollLastY = y; }
+  if (asIsScrollShownDir !== asIsScrollUp) {
+    asIsScrollShownDir = asIsScrollUp;
+    btn.innerHTML = asIsScrollLabel(asIsScrollUp);
+    if (btn.setAttribute) btn.setAttribute('aria-label', asIsScrollUp ? 'Back to the top of the page' : 'Jump to the bottom of the page');
+  }
   const card = document.getElementById('asis-baseline-card');
   let show = false;
   if (state.currentPage === 'workspace' && card && card.getBoundingClientRect) {
     const r = card.getBoundingClientRect();
     const vh = window.innerHeight || document.documentElement.clientHeight;
-    const left = document.documentElement.scrollHeight - ((window.scrollY || 0) + vh);
+    const left = asIsScrollUp ? y : document.documentElement.scrollHeight - (y + vh);
     show = r.top < vh * 0.6 && r.bottom > 160 && left > 150;
   }
   btn.classList.toggle('asis-scroll-down--visible', show);
@@ -4363,9 +4378,8 @@ function setupAsIsScrollDown() {
     btn.id = 'asis-scroll-down';
     btn.type = 'button';
     btn.className = 'asis-scroll-down';
-    if (btn.setAttribute) btn.setAttribute('aria-label', 'Go to the bottom of the page');
-    btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg><span>Go to bottom</span>';
-    btn.onclick = () => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+    btn.onclick = () => window.scrollTo({ top: asIsScrollUp ? 0 : document.documentElement.scrollHeight, behavior: 'smooth' });
+    asIsScrollShownDir = null;
     document.body.appendChild(btn);
     let queued = false;
     const onMove = () => {
@@ -4379,7 +4393,6 @@ function setupAsIsScrollDown() {
   }
   updateAsIsScrollDown();
 }
-
 
 // ═══════════════════════════════════════════
 // RENDER: WORKSHOP PHASE 1
