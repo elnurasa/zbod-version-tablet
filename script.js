@@ -214,7 +214,7 @@ function repairParentCycles() {
   const fnCuts = findParentCycleCuts(fns, f => f.parent_id || null);
   if (fnCuts.length) {
     lsSet(LS.functions, fns.map(f => fnCuts.includes(f.id) ? { ...f, parent_id: '' } : f));
-    fnCuts.forEach(id => { const f = getFns().find(x => x.id === id); if (f && window.zbodSupabase && !isReadOnlyViewer()) window.zbodSupabase.sbSaveFunction(f); });
+    fnCuts.forEach(id => { const f = getFns().find(x => x.id === id); if (f && window.zbodSupabase) window.zbodSupabase.sbSaveFunction(f); });
   }
   return aisCuts.length + fnCuts.length;
 }
@@ -2861,6 +2861,8 @@ function showPage(page) {
   const dropdown = document.getElementById('user-session-dropdown');
   if (dropdown) dropdown.classList.add('hidden');
   window.scrollTo(0, 0);
+  updateAsIsScrollDown();
+  if (state.metricReader) { state.metricReader = null; renderMetricReader(); }
 }
 
 // ═══════════════════════════════════════════
@@ -3008,7 +3010,7 @@ function lpInitFx(root, enter) {
 
 // ═══════════════════════════════════════════
 // KEY BENEFITS container (landing page + Admin Panel)
-// Five numbered benefit cards between "Function Categorization Matrix" and "Strategic Overview".
+// Five numbered benefit cards between "Core Principles" and "Strategic Overview".
 // Same storage model as the ZBOD Guideline block: one localStorage array + title, mirrored to
 // landing_box_settings as 'benefits_title' + 'bf1'..'bf5' (admin-only write, everyone reads).
 // ═══════════════════════════════════════════
@@ -3032,7 +3034,7 @@ function getBenefitsTitle() { return lsGet('zbod_benefits_title', null) || BENEF
 // ═══════════════════════════════════════════
 function renderLanding() {
   // The landing content blocks below (Overview, Guidelines, Strategic Overview, Problem
-  // Statement, Questions, FC Matrix, Support, Quote, Principles, Strategic Questions) are shared
+  // Statement, Questions, Support, Quote, Principles, Strategic Questions) are shared
   // between the normal ZBOD landing page and the Admin Panel (see the final innerHTML assignment
   // at the bottom of this function) — only the Edit affordance differs: editable in Admin Panel,
   // read-only for every other signed-in user.
@@ -3294,48 +3296,6 @@ function renderLanding() {
     </div>`;
   }
 
-  // Function Categorization Matrix data — structured for future Supabase integration
-  const fcmatrixDefaults = [
-    { id: 'fca', letter: 'A', score: '9\u201310', title: 'Strategic', action: 'Invest', variant: 'a' },
-    { id: 'fcb', letter: 'B', score: '7\u20138', title: 'Core Operations', action: 'Keep', variant: 'b' },
-    { id: 'fcc', letter: 'C', score: '5\u20136', title: 'Efficiency', action: 'Optimize / Automate', variant: 'c' },
-    { id: 'fcd', letter: 'D', score: '2\u20134', title: 'Non-Core', action: 'Eliminate / Outsource', variant: 'd' },
-  ];
-  const savedFcmatrix = lsGet('zbod_fcmatrix', null);
-  const fcmatrixData = savedFcmatrix && Array.isArray(savedFcmatrix) ? savedFcmatrix : fcmatrixDefaults;
-  const fcmatrixTitleDefault = 'FUNCTION CATEGORIZATION MATRIX';
-  const savedFcmatrixTitle = lsGet('zbod_fcmatrix_title', null);
-  const fcmatrixTitle = savedFcmatrixTitle !== null ? savedFcmatrixTitle : fcmatrixTitleDefault;
-
-  function fcmatrixEditBtn() {
-    if (!isAdmin) return '';
-    if (state.landingEditing === 'fcmatrix') {
-      return `<button onclick="app.saveFcmatrix()" class="zbod-btn-primary" style="padding:6px 12px;font-size:11px;">${ICONS.save} Save</button>
-              <button onclick="app.cancelFcmatrixEdit()" class="zbod-btn-secondary" style="padding:6px 12px;font-size:11px;">${ICONS.x} Cancel</button>`;
-    }
-    return `<button onclick="app.editFcmatrix()" class="zbod-btn-secondary" style="padding:6px 12px;font-size:11px;">${ICONS.edit} Edit</button>`;
-  }
-
-  function renderFcmatrixItem(item, idx) {
-    const v = item.variant || 'a';
-    if (state.landingEditing === 'fcmatrix') {
-      const draftScore = state.landingDrafts[`fc_score_${idx}`] !== undefined ? state.landingDrafts[`fc_score_${idx}`] : item.score;
-      const draftTitle = state.landingDrafts[`fc_title_${idx}`] !== undefined ? state.landingDrafts[`fc_title_${idx}`] : item.title;
-      const draftAction = state.landingDrafts[`fc_action_${idx}`] !== undefined ? state.landingDrafts[`fc_action_${idx}`] : item.action;
-      return `<div class="fcmatrix-item fcmatrix-${v}">
-        <input class="zbod-input" id="fc-letter-${idx}" value="${escHtml(item.letter)}" readonly style="font-family:'Montserrat',sans-serif;font-size:32px;font-weight:900;text-align:center;width:60px;padding:0;background:transparent;border:none;color:inherit;">
-        <input class="zbod-input" id="fc-score-${idx}" value="${escHtml(draftScore)}" oninput="state.landingDrafts['fc_score_${idx}']=this.value" style="font-size:12px;font-weight:600;text-align:center;padding:4px 10px;width:auto;">
-        <input class="zbod-input" id="fc-title-${idx}" value="${escHtml(draftTitle)}" oninput="state.landingDrafts['fc_title_${idx}']=this.value" style="font-family:'Montserrat',sans-serif;font-size:14px;font-weight:700;text-align:center;padding:6px 10px;">
-        <input class="zbod-input" id="fc-action-${idx}" value="${escHtml(draftAction)}" oninput="state.landingDrafts['fc_action_${idx}']=this.value" style="font-size:12px;font-weight:600;text-align:center;padding:4px 10px;letter-spacing:0.06em;text-transform:uppercase;width:auto;">
-      </div>`;
-    }
-    return `<div class="fcmatrix-item fcmatrix-${v}">
-      <div class="fcmatrix-letter">${escHtml(item.letter)}</div>
-      <div class="fcmatrix-title">${escHtml(item.title)}</div>
-      <div class="fcmatrix-action">${escHtml(item.action)}</div>
-    </div>`;
-  }
-
   // Support Functions data — structured for future Supabase integration
   const supportDefaults = [
     { id: 'sf1', iconKey: 'settings', title: 'IT Support', text: 'Manage and maintain technology infrastructure, provide technical assistance, and ensure system reliability across the organization.' },
@@ -3549,16 +3509,6 @@ function renderLanding() {
         </div>
         <div class="principles-grid">
           ${principlesData.map((p, i) => renderPrincipleItem(p, i)).join('')}
-        </div>
-      </div>
-      <div class="fcmatrix-wrapper zbod-card p-6">
-        <div style="display:flex;align-items:center;gap:12px;margin-bottom:20px;">
-          ${ICONS.grid}
-          <div class="flex-1">${state.landingEditing === 'fcmatrix' ? `<input class="zbod-input" value="${escHtml(state.landingDrafts['fcmatrix_title'] || fcmatrixTitle)}" oninput="state.landingDrafts['fcmatrix_title']=this.value" style="font-family:'Montserrat',sans-serif;font-weight:700;font-size:18px;color:#0F3C76;padding:6px 10px;">` : `<h2 style="font-family:'Montserrat',sans-serif;font-weight:700;color:#0F3C76;">${escHtml(fcmatrixTitle)}</h2>`}</div>
-          <div>${fcmatrixEditBtn()}</div>
-        </div>
-        <div class="fcmatrix-grid">
-          ${fcmatrixData.map((item, i) => renderFcmatrixItem(item, i)).join('')}
         </div>
       </div>
       <div class="benefits-wrapper zbod-card p-6">
@@ -4192,7 +4142,7 @@ async function renderWorkspace() {
       const dispPhase = w.phase === 3 ? 2 : 1; // stored 1/2 (legacy Business Impact) = Phase 1; stored 3 = Phase 2
       const color = dispPhase === 1 ? 'rgba(146,64,14,0.1);color:#92400e' : 'rgba(46,100,44,0.1);color:#2E642C';
       // The trash button is always visible: on a tablet there is no right-click for the context menu.
-      const delBtn = readOnly ? '' : `<button class="ws-del-btn" onclick="event.stopPropagation();app.confirmDeleteWorkshop('${escHtml(w.id)}')" title="Delete workshop" aria-label="Delete workshop">${ICONS.trash}</button>`;
+      const delBtn = `<button class="ws-del-btn" onclick="event.stopPropagation();app.confirmDeleteWorkshop('${escHtml(w.id)}')" title="Delete workshop" aria-label="Delete workshop">${ICONS.trash}</button>`;
       workshopHtml += `<div class="zbod-card p-4 flex items-center justify-between" style="cursor:pointer;" onclick="app.resumeWorkshop('${escHtml(w.id)}',${w.phase})" oncontextmenu="app.openWorkshopContextMenu(event,'${escHtml(w.id)}')"><div class="flex items-center gap-3"><div style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;background:${color};">${dispPhase}</div><div><p style="font-size:14px;font-weight:600;color:#111827;">Workshop in Progress</p><p style="font-size:12px;color:#6b7280;">Phase ${dispPhase} of 2</p>${w.based_on_workshop_id ? `<p style="font-size:11px;color:#6b7280;">Version of Workshop #${escHtml(String(w.based_on_workshop_id).slice(0, 8))}</p>` : ''}</div></div><div class="flex items-center">${delBtn}${ICONS.chevronRight}</div></div>`;
     });
     workshopHtml += '</div>';
@@ -4209,7 +4159,7 @@ async function renderWorkspace() {
     // button isn't valid HTML.
     historyHtml = `<div class="space-y-3" style="max-height:256px;overflow-y:auto;">${completedWs.map(w => `<div class="zbod-card zbod-card-hover flex items-center" style="width:100%;" oncontextmenu="app.openWorkshopContextMenu(event,'${escHtml(w.id)}')">
       <button onclick="app.goToHistory()" class="flex items-center gap-3 text-left flex-1 p-3" style="min-width:0;">${ICONS.calendar}<div class="flex-1"><p style="font-size:14px;color:#111827;">${new Date(w.created_at).toLocaleDateString()} ${new Date(w.created_at).toLocaleTimeString()}</p></div>${ICONS.chevronRight}</button>
-      ${readOnly ? '' : `<button class="ws-del-btn" onclick="app.confirmDeleteWorkshop('${escHtml(w.id)}')" title="Delete workshop" aria-label="Delete workshop">${ICONS.trash}</button>`}
+      <button class="ws-del-btn" onclick="app.confirmDeleteWorkshop('${escHtml(w.id)}')" title="Delete workshop" aria-label="Delete workshop">${ICONS.trash}</button>
     </div>`).join('')}</div>`;
   }
 
@@ -4264,6 +4214,17 @@ async function renderWorkspace() {
     m16: { icon: ICONS.dollar, cls: 'metric-badge-green' },
   };
 
+  // Free-text metrics: long text is hard to read in a one-line box, so each filled one gets a "Read"
+  // button that opens it in a window (see openMetricReader). A text with several lines is edited
+  // there only, because a one-line box would lose its line breaks.
+  const textMetric = (m, idx, custom, extraClass, disabledAttr) => {
+    const val = String((custom ? m.customValue : m.value) || '');
+    const lines = /[\r\n]/.test(val);
+    const handler = custom ? 'updateMetricCustom' : 'updateMetric';
+    const multi = lines && !disabledAttr ? ` readonly title="This text has several lines. It is edited in the Read window." onclick="app.openMetricReader(${idx}, ${custom}, true)"` : '';
+    return `<div class="metric-text-row${extraClass}"><input class="metric-input-field" value="${escHtml(val.replace(/\s*[\r\n]+\s*/g, ' '))}" oninput="app.${handler}(${idx}, this.value);if(this.nextElementSibling)this.nextElementSibling.hidden=!this.value.trim()" placeholder=""${disabledAttr}${multi}><button type="button" class="metric-read-btn" onclick="app.openMetricReader(${idx}, ${custom})"${val.trim() ? '' : ' hidden'}>${ICONS.eye}<span>Read</span></button></div>`;
+  };
+
   let metricsHtml = `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">`;
   savedMetrics.forEach((m, idx) => {
     const mi = metricIcons[m.id] || { icon: ICONS.activity, cls: 'metric-badge' };
@@ -4273,14 +4234,14 @@ async function renderWorkspace() {
     if (m.type === 'select') {
       inputEl = `<select class="metric-input-field" onchange="app.updateMetric(${idx}, this.value)${m.id === 'm8' ? ';renderWorkspace()' : ''}"${ro}><option value="">Select...</option>${(m.options || []).map(opt => `<option value="${escHtml(opt)}" ${m.value === opt ? 'selected' : ''}>${escHtml(opt)}</option>`).join('')}</select>`;
       if (m.id === 'm8' && m.value === 'Other') {
-        extraEl = `<input class="metric-input-field mt-2" value="${escHtml(m.customValue || '')}" oninput="app.updateMetricCustom(${idx}, this.value)" placeholder=""${ro}>`;
+        extraEl = textMetric(m, idx, true, ' mt-2', ro);
       }
     } else if (m.id === 'm15' || m.id === 'm16') {
       inputEl = `<input ${moneyInputAttrs()} class="metric-input-field" value="${escHtml(formatMoneyValue(m.value))}" oninput="app.updateMetric(${idx}, this.value === '' ? '' : String(parseMoney(this.value)))" placeholder="0"${ro}>`;
     } else if (m.type === 'number') {
       inputEl = `<input type="number" class="metric-input-field" value="${escHtml(m.value)}" oninput="app.updateMetric(${idx}, this.value)" onwheel="return false;" placeholder="0" min="0"${ro}>`;
     } else {
-      inputEl = `<input class="metric-input-field" value="${escHtml(m.value)}" oninput="app.updateMetric(${idx}, this.value)" placeholder=""${ro}>`;
+      inputEl = textMetric(m, idx, false, '', ro);
     }
     metricsHtml += `<div class="metric-card">
       <div class="metric-card-header">
@@ -4302,7 +4263,7 @@ async function renderWorkspace() {
       </div>
       ${divDataHtml}
     </div>
-    <div class="zbod-card p-6">
+    <div class="zbod-card p-6" id="asis-baseline-card">
       <div class="flex items-center justify-between mb-4 card-head">
         <div class="flex items-center gap-3 card-head__title"><div style="width:32px;height:32px;border-radius:8px;background:rgba(46,100,44,0.1);display:flex;align-items:center;justify-content:center;">${ICONS.fileText}</div><h3 style="font-family:'Montserrat',sans-serif;font-weight:700;font-size:18px;color:#111827;">Current Functions (AS-IS Baseline)</h3>${renderFieldHelp('asis-baseline-help', AS_IS_BASELINE_HELP_QA)}</div>
         <div class="flex items-center gap-3 card-head__tools"><span class="card-head__stats" style="font-size:12px;color:#6b7280;">${asIsFns.length} functions | Total HC: ${formatNumber(totalAsIsHC)} | Budget: ${formatNumber(totalAsIsBudget)} AZN</span>${readOnly ? '' : `${state.asIsSaved ? `<button onclick="app.editAsIsSection()" class="zbod-btn-secondary" style="padding:8px 16px;font-size:13px;">${ICONS.edit} Edit</button>` : ''}${asIsFns.length > 0 ? `<button onclick="app.confirmDeleteAllAsIs()" class="zbod-btn-danger" style="padding:8px 16px;font-size:13px;">${ICONS.trash} Delete All</button>` : ''}<button onclick="app.autofillAsIsFromExcel()" class="zbod-btn-secondary" style="padding:8px 16px;font-size:13px;">${ICONS.upload} Autofill</button><button onclick="app.addAsIsRow()" class="zbod-btn-primary" style="padding:8px 16px;font-size:13px;">${ICONS.plus} Add Function</button>`}</div>
@@ -4328,6 +4289,95 @@ async function renderWorkspace() {
         ${historyHtml}
       </div>
     </div>`;
+  setupAsIsScrollDown();
+}
+
+// "1. ... 2. ... 3. ..." typed on one line is shown one item per line. Display only: the saved text is
+// never changed. A number starts a line when it is 1 or the next one in the list ("2.5" is left alone).
+function splitNumberedText(text) {
+  let expected = 1;
+  return String(text || '').replace(/(^|[ \t]+)(\d{1,2})([.)])(?!\d)/g, (all, space, n, mark) => {
+    if (Number(n) !== 1 && Number(n) !== expected) return all;
+    expected = Number(n) + 1;
+    return (space ? '\n' : '') + n + mark;
+  });
+}
+
+let metricReaderEl = null;
+function renderMetricReader() {
+  const r = state.metricReader;
+  if (!metricReaderEl) {
+    if (!r || !document.body || !document.body.appendChild) return;
+    metricReaderEl = document.createElement('div');
+    metricReaderEl.id = 'metric-reader';
+    metricReaderEl.className = 'metric-reader';
+    // a click outside, or Escape, closes the window -- but never while text is being edited
+    metricReaderEl.onclick = e => { if (e.target === metricReaderEl && state.metricReader && !state.metricReader.editing) app.closeMetricReader(); };
+    if (document.addEventListener) document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.metricReader && !state.metricReader.editing) app.closeMetricReader(); });
+    document.body.appendChild(metricReaderEl);
+  }
+  const div = r && getDivs().find(d => d.id === r.divId);
+  const m = div && (getMetrics()[div.id] || [])[r.idx];
+  if (!r || !m) { metricReaderEl.hidden = true; metricReaderEl.innerHTML = ''; return; }
+  const draft = (state.metricsDraft[div.id] || {})[r.idx];
+  const value = String((r.custom ? m.customValue : (draft !== undefined ? draft : m.value)) || '');
+  const known = app._getDefaultMetrics().find(x => x.id === m.id);
+  const label = (known && known.label) || m.label || '';
+  const canEdit = !isReadOnlyViewer() && canWriteDivision(div);
+  const btn = (cls, action, text) => `<button type="button" class="${cls}" style="padding:8px 18px;font-size:13px;" onclick="app.${action}()">${text}</button>`;
+  metricReaderEl.hidden = false;
+  metricReaderEl.innerHTML = `<div class="metric-reader__box" role="dialog" aria-modal="true" aria-label="${escHtml(label)}">
+    <div class="metric-reader__head"><h3 class="metric-reader__title">${escHtml(label)}</h3><button type="button" class="metric-reader__x" aria-label="Close" onclick="app.closeMetricReader()">${ICONS.x}</button></div>
+    <div class="metric-reader__body">${r.editing
+      ? `<textarea id="metric-reader-input" class="zbod-textarea metric-reader__input" aria-label="${escHtml(label)}">${escHtml(value)}</textarea>`
+      : `<div class="metric-reader__text">${value.trim() ? escHtml(splitNumberedText(value)) : '<span style="color:#9ca3af;">No text.</span>'}</div>`}</div>
+    <div class="metric-reader__foot">${r.editing
+      ? `${btn('zbod-btn-secondary', 'cancelMetricReaderEdit', 'Cancel')}${btn('zbod-btn-primary', 'saveMetricReader', 'Save')}`
+      : `${canEdit ? btn('zbod-btn-secondary', 'editMetricReader', 'Edit text') : ''}${btn('zbod-btn-primary', 'closeMetricReader', 'Close')}`}</div>
+  </div>`;
+  if (r.editing) { const input = document.getElementById('metric-reader-input'); if (input && input.focus) input.focus(); }
+}
+
+// Structure page: Current Functions (AS-IS Baseline) can be very long, so while the reader is in it a
+// button at the bottom of the screen jumps to the end of the page. It hides at the top of the page,
+// once the end is reached, and on every other page.
+function updateAsIsScrollDown() {
+  const btn = document.getElementById('asis-scroll-down');
+  if (!btn || !btn.classList) return;
+  const card = document.getElementById('asis-baseline-card');
+  let show = false;
+  if (state.currentPage === 'workspace' && card && card.getBoundingClientRect) {
+    const r = card.getBoundingClientRect();
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    const left = document.documentElement.scrollHeight - ((window.scrollY || 0) + vh);
+    show = r.top < vh * 0.6 && r.bottom > 160 && left > 150;
+  }
+  btn.classList.toggle('asis-scroll-down--visible', show);
+}
+
+let asIsScrollDownReady = false;
+function setupAsIsScrollDown() {
+  if (!asIsScrollDownReady) {
+    if (!document.body || !document.body.appendChild || !window.addEventListener) return;
+    const btn = document.createElement('button');
+    btn.id = 'asis-scroll-down';
+    btn.type = 'button';
+    btn.className = 'asis-scroll-down';
+    if (btn.setAttribute) btn.setAttribute('aria-label', 'Go to the bottom of the page');
+    btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg><span>Go to bottom</span>';
+    btn.onclick = () => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+    document.body.appendChild(btn);
+    let queued = false;
+    const onMove = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; updateAsIsScrollDown(); });
+    };
+    window.addEventListener('scroll', onMove, { passive: true });
+    window.addEventListener('resize', onMove);
+    asIsScrollDownReady = true;
+  }
+  updateAsIsScrollDown();
 }
 
 
@@ -4709,6 +4759,8 @@ function renderFunctionModal() {
   const d = m.draft;
   const isEdit = m.mode === 'edit';
   const label = 'font-size:13px;font-weight:600;color:#344054;margin-bottom:6px;display:block;';
+  // New Workshop only: while a name is typed, matching AS-IS function titles are offered below it.
+  const suggestNames = !!ws && ws.source !== 'as_is_baseline';
 
   const parentName = (() => {
     if (!m.parentId) return div ? (div.structure_name || 'Workplace') : 'Workplace';
@@ -4746,7 +4798,7 @@ function renderFunctionModal() {
     </div>
     <div class="space-y-4">
       <div><label style="${label}">Parent *</label>${parentField}</div>
-      <div><label style="${label}">Function Name *</label><div class="zbod-field-help-wrap"><input class="zbod-input zbod-input--with-help w-full" value="${escHtml(d.proposed_function_name)}" oninput="app.checkFnModalTitle(this.value)" onchange="app.updateFnModalDraft('proposed_function_name', this.value)" placeholder="" style="font-weight:600;">${renderFieldHelp('fn-modal-name', FUNCTION_NAME_HELP_QA)}</div>${(() => { const clash = findTitleClash(fns, d.proposed_function_name, 'proposed_function_name', isEdit ? m.fnId : null); return `<p id="fn-modal-name-error" style="font-size:12px;font-weight:600;color:#B42318;margin-top:6px;"${clash ? '' : ' hidden'}>${clash ? escHtml(titleTakenMessage(clash.proposed_function_name, 'workshop')) : ''}</p>`; })()}</div>
+      <div><label style="${label}">Function Name *</label>${suggestNames ? '<div class="fn-suggest-anchor">' : ''}<div class="zbod-field-help-wrap"><input ${suggestNames ? 'id="fn-modal-name-input" autocomplete="off" onkeydown="app.fnNameSuggestKey(event)" onblur="app.hideFnNameSuggestions()" ' : ''}class="zbod-input zbod-input--with-help w-full" value="${escHtml(d.proposed_function_name)}" oninput="app.checkFnModalTitle(this.value)${suggestNames ? ';app.showFnNameSuggestions(this.value)' : ''}" onchange="app.updateFnModalDraft('proposed_function_name', this.value)" placeholder="" style="font-weight:600;">${renderFieldHelp('fn-modal-name', FUNCTION_NAME_HELP_QA)}</div>${suggestNames ? '<div id="fn-name-suggest" class="fn-suggest" role="listbox" onmousedown="event.preventDefault()" hidden></div></div>' : ''}${(() => { const clash = findTitleClash(fns, d.proposed_function_name, 'proposed_function_name', isEdit ? m.fnId : null); return `<p id="fn-modal-name-error" style="font-size:12px;font-weight:600;color:#B42318;margin-top:6px;"${clash ? '' : ' hidden'}>${clash ? escHtml(titleTakenMessage(clash.proposed_function_name, 'workshop')) : ''}</p>`; })()}</div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div><div class="flex items-center gap-2" style="margin-bottom:6px;"><label style="${label}margin:0;">Management Layer *</label>${renderFieldHelp('fn-modal-layer', LAYER_GUIDE_QA)}</div><select class="zbod-select w-full" onchange="app.updateFnModalDraft('career_level', this.value)"><option value="">Select layer</option><option value="Senior Management" ${d.career_level==='Senior Management'?'selected':''}>Senior Management</option><option value="Middle Management" ${d.career_level==='Middle Management'?'selected':''}>Middle Management</option><option value="Lower Management" ${d.career_level==='Lower Management'?'selected':''}>Lower Management</option></select></div>
         <div><label style="${label}">Structure Type *</label><select class="zbod-select w-full" onchange="app.updateFnModalDraft('function_structure_type', this.value)"><option value="">Select type</option><option value="Division" ${d.function_structure_type==='Division'?'selected':''}>Division</option><option value="Department" ${d.function_structure_type==='Department'?'selected':''}>Department</option><option value="Unit" ${d.function_structure_type==='Unit'?'selected':''}>Unit</option><option value="Other" ${d.function_structure_type==='Other'?'selected':''}>Other</option></select></div>
@@ -5998,7 +6050,7 @@ function renderHistoryReview() {
     <div class="flex items-center gap-4 max-w-screen-2xl mx-auto">
       <button class="zbod-btn-secondary" style="padding:10px 14px;" onclick="app.goToHistory()">${ICONS.arrowLeft}</button>
       <div class="flex-1 flex items-center gap-3"><div style="width:32px;height:32px;border-radius:8px;background:rgba(46,100,44,0.1);display:flex;align-items:center;justify-content:center;">${ICONS.history}</div><h1 style="font-family:'Montserrat',sans-serif;font-weight:700;font-size:18px;color:#111827;">Workshop from ${new Date(ws.completed_at || ws.created_at).toLocaleDateString()} ${new Date(ws.completed_at || ws.created_at).toLocaleTimeString()}</h1>${isSubmitted ? `<span class="hr-status-badge hr-status-badge--submitted">${ICONS.checkCircle} Submitted for HR Review</span>` : ''}</div>
-      ${ws.source !== 'as_is_baseline' && canWriteDivision(getDivs().find(d => d.id === ws.division_id)) ? `<button class="zbod-btn-secondary" style="padding:8px 16px;font-size:12px;" onclick="app.editWorkshopAsNewVersion('${escHtml(ws.id)}')">${ICONS.copy} Edit as new version</button>` : ''}${isSubmitted ? `<button class="zbod-btn-primary" style="padding:8px 16px;font-size:12px;" onclick="app.goToHRReview()">${ICONS.eye} View HR Submission</button>` : ''}
+      ${ws.source !== 'as_is_baseline' && canAccessDivision(getDivs().find(d => d.id === ws.division_id)) ? `<button class="zbod-btn-secondary" style="padding:8px 16px;font-size:12px;" onclick="app.editWorkshopAsNewVersion('${escHtml(ws.id)}')">${ICONS.copy} Edit as new version</button>` : ''}${isSubmitted ? `<button class="zbod-btn-primary" style="padding:8px 16px;font-size:12px;" onclick="app.goToHRReview()">${ICONS.eye} View HR Submission</button>` : ''}
     </div>`;
 
   // Destroy old charts before injecting HTML to prevent Chart.js canvas conflicts
@@ -6769,71 +6821,6 @@ const app = {
     renderLanding();
   },
 
-  editFcmatrix() {
-    const fcmatrixDefaults = [
-      { id: 'fca', letter: 'A', score: '9\u201310', title: 'Strategic', action: 'Invest', variant: 'a' },
-      { id: 'fcb', letter: 'B', score: '7\u20138', title: 'Core Operations', action: 'Keep', variant: 'b' },
-      { id: 'fcc', letter: 'C', score: '5\u20136', title: 'Efficiency', action: 'Optimize / Automate', variant: 'c' },
-      { id: 'fcd', letter: 'D', score: '2\u20134', title: 'Non-Core', action: 'Eliminate / Outsource', variant: 'd' },
-    ];
-    const savedFcmatrix = lsGet('zbod_fcmatrix', null);
-    const fcmatrixData = savedFcmatrix && Array.isArray(savedFcmatrix) ? savedFcmatrix : fcmatrixDefaults;
-    const fcmatrixTitleDefault = 'FUNCTION CATEGORIZATION MATRIX';
-    const savedFcmatrixTitle = lsGet('zbod_fcmatrix_title', null);
-    const fcmatrixTitle = savedFcmatrixTitle !== null ? savedFcmatrixTitle : fcmatrixTitleDefault;
-    state.landingEditing = 'fcmatrix';
-    state.landingDrafts = { fcmatrix_title: fcmatrixTitle };
-    fcmatrixData.forEach((item, i) => {
-      state.landingDrafts[`fc_score_${i}`] = item.score;
-      state.landingDrafts[`fc_title_${i}`] = item.title;
-      state.landingDrafts[`fc_action_${i}`] = item.action;
-    });
-    renderLanding();
-  },
-
-  saveFcmatrix() {
-    if (!isCurrentUserAdmin()) { toast('Admin only', { type: 'error' }); return; }
-    const fcmatrixDefaults = [
-      { id: 'fca', letter: 'A', score: '9\u201310', title: 'Strategic', action: 'Invest', variant: 'a' },
-      { id: 'fcb', letter: 'B', score: '7\u20138', title: 'Core Operations', action: 'Keep', variant: 'b' },
-      { id: 'fcc', letter: 'C', score: '5\u20136', title: 'Efficiency', action: 'Optimize / Automate', variant: 'c' },
-      { id: 'fcd', letter: 'D', score: '2\u20134', title: 'Non-Core', action: 'Eliminate / Outsource', variant: 'd' },
-    ];
-    const savedFcmatrix = lsGet('zbod_fcmatrix', null);
-    const fcmatrixData = savedFcmatrix && Array.isArray(savedFcmatrix) ? [...savedFcmatrix] : [...fcmatrixDefaults];
-    fcmatrixData.forEach((item, i) => {
-      if (state.landingDrafts[`fc_score_${i}`] !== undefined) item.score = state.landingDrafts[`fc_score_${i}`];
-      if (state.landingDrafts[`fc_title_${i}`] !== undefined) item.title = state.landingDrafts[`fc_title_${i}`];
-      if (state.landingDrafts[`fc_action_${i}`] !== undefined) item.action = state.landingDrafts[`fc_action_${i}`];
-    });
-    lsSet('zbod_fcmatrix', fcmatrixData);
-    if (state.landingDrafts['fcmatrix_title'] !== undefined) {
-      lsSet('zbod_fcmatrix_title', state.landingDrafts['fcmatrix_title']);
-    }
-
-    if (window.zbodSupabase && window.zbodSupabase.supabaseAvailable) {
-      try {
-        window.zbodSupabase.sbSaveLandingBox({
-          box_id: 'fcmatrix',
-          position_order: 600,
-          title: state.landingDrafts['fcmatrix_title'] || 'Function Categorization Matrix',
-          content: JSON.stringify(fcmatrixData),
-        });
-      } catch (e) { console.warn('Supabase fcmatrix sync failed:', e); }
-    }
-
-    state.landingEditing = null;
-    state.landingDrafts = {};
-    renderLanding();
-    toast('Matrix saved');
-  },
-
-  cancelFcmatrixEdit() {
-    state.landingEditing = null;
-    state.landingDrafts = {};
-    renderLanding();
-  },
-
   editSupport() {
     const supportDefaults = [
       { id: 'sf1', iconKey: 'settings', title: 'IT Support', text: 'Manage and maintain technology infrastructure, provide technical assistance, and ensure system reliability across the organization.' },
@@ -7519,6 +7506,42 @@ const app = {
     setMetrics(allMetrics, div.id);
   },
 
+  // The reading window of a free-text AS-IS metric. "custom" is the text typed for "Other".
+  openMetricReader(idx, custom, edit) {
+    const div = getDivs().find(d => d.id === state.selectedDivisionId);
+    if (!div) return;
+    state.metricReader = { divId: div.id, idx, custom: !!custom, editing: !!edit && !isReadOnlyViewer() && canWriteDivision(div) };
+    renderMetricReader();
+  },
+  editMetricReader() {
+    const r = state.metricReader;
+    if (!r || isReadOnlyViewer() || !canWriteDivision(getDivs().find(d => d.id === r.divId))) return;
+    r.editing = true;
+    renderMetricReader();
+  },
+  cancelMetricReaderEdit() {
+    if (!state.metricReader) return;
+    state.metricReader.editing = false;
+    renderMetricReader();
+  },
+  saveMetricReader() {
+    const r = state.metricReader;
+    const input = document.getElementById('metric-reader-input');
+    if (!r || !input || r.divId !== state.selectedDivisionId) return;
+    if (isReadOnlyViewer() || !canWriteDivision(getDivs().find(d => d.id === r.divId))) { toast('View only', { type: 'error' }); return; }
+    const value = String(input.value).replace(/\r\n?/g, '\n');
+    if (r.custom) this.updateMetricCustom(r.idx, value);
+    else this.updateMetric(r.idx, value);
+    r.editing = false;
+    renderWorkspace();
+    renderMetricReader();
+    toast('Text saved');
+  },
+  closeMetricReader() {
+    state.metricReader = null;
+    renderMetricReader();
+  },
+
   updateMetricCustom(idx, value) {
     if (isReadOnlyViewer()) return;
     const div = getDivs().find(d => d.id === state.selectedDivisionId);
@@ -7679,7 +7702,7 @@ const app = {
     const src = getWs().find(w => w.id === id);
     const div = src && getDivs().find(d => d.id === src.division_id);
     if (!src || !div || src.status !== 'completed' || src.source === 'as_is_baseline') return;
-    if (!canWriteDivision(div)) { toast('You do not have access to this workshop', { type: 'error' }); return; }
+    if (!canAccessDivision(div)) { toast('You do not have access to this workshop', { type: 'error' }); return; }
     if (!divTargetsSet(div)) {
       toast('Workshop not started', { type: 'error', description: 'Set Headcount Target and Budget Target first.' });
       return;
@@ -7812,7 +7835,7 @@ const app = {
     if (!hasProgress) {
       // An empty draft (nothing added yet) is removed instead of piling up in "Workshops in Progress".
       const ws = getWs().find(w => w.id === state.selectedWorkshopId);
-      if (ws && ws.status === 'draft' && !isReadOnlyViewer()) delWs(ws.id);
+      if (ws && ws.status === 'draft') delWs(ws.id);
       this.exitWorkshop();
       return;
     }
@@ -7835,11 +7858,10 @@ const app = {
   },
 
   // === WORKSHOP DELETE (draft and completed/previous workshops) ===
-  // A completed workshop is a finished report, so view-only accounts can't delete one.
+  // Everyone who can open a structure has full access to its workshops, a C-level included (a C-level
+  // is view-only only for the structure's current data: AS-IS functions, targets, metrics, findings).
   canDeleteWorkshop(w) {
-    if (!w) return false;
-    if (w.status === 'draft') return true;
-    return w.status === 'completed' && !isReadOnlyViewer();
+    return !!w && (w.status === 'draft' || w.status === 'completed');
   },
 
   openWorkshopContextMenu(event, id) {
@@ -7932,6 +7954,84 @@ const app = {
   closeFunctionModal() {
     state.fnModal = null;
     renderFunctionModal();
+  },
+
+  // New Workshop, Function Name: AS-IS function titles of this structure that contain the typed
+  // letters (those starting with them first). A title already used in the workshop is not offered,
+  // since titles must be unique. Choosing one only fills the name. No re-render while typing.
+  showFnNameSuggestions(value) {
+    const m = state.fnModal;
+    const box = document.getElementById('fn-name-suggest');
+    if (!m || !box) return;
+    const ws = getWs().find(w => w.id === state.selectedWorkshopId);
+    const q = normFnTitle(value);
+    let list = [];
+    if (ws && ws.source !== 'as_is_baseline' && q) {
+      const used = new Set(getFns().filter(f => f.workshop_id === ws.id && f.id !== m.fnId).map(f => normFnTitle(f.proposed_function_name)));
+      const asIs = getAsIs().filter(f => f.division_id === ws.division_id);
+      const byId = new Map(asIs.map(f => [f.id, f]));
+      const root = ((getDivs().find(x => x.id === ws.division_id) || {}).structure_name) || '';
+      const seen = new Set();
+      asIs.forEach(f => {
+        const title = String(f.function_name || '').trim();
+        const k = normFnTitle(title);
+        if (!k || seen.has(k) || used.has(k) || !k.includes(q)) return;
+        seen.add(k);
+        const parent = byId.get(f.parent_id);
+        const rank = k.startsWith(q) ? 0 : (k.includes(' ' + q) ? 1 : 2);
+        list.push({ title, under: parent ? parent.function_name : root, rank });
+      });
+      list.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title));
+      // nothing left to offer once the only match is exactly what is typed
+      if (list.length === 1 && normFnTitle(list[0].title) === q) list = [];
+    }
+    state.fnSuggest = { list, at: -1 };
+    this._paintFnNameSuggestions();
+  },
+
+  _paintFnNameSuggestions() {
+    const box = document.getElementById('fn-name-suggest');
+    if (!box) return;
+    const s = state.fnSuggest || { list: [], at: -1 };
+    box.hidden = s.list.length === 0;
+    box.innerHTML = s.list.map((o, i) => `<div class="fn-suggest__item${i === s.at ? ' fn-suggest__item--on' : ''}" id="fn-suggest-${i}" role="option" aria-selected="${i === s.at}" onmousedown="event.preventDefault();app.pickFnNameSuggestion(${i})"><span class="fn-suggest__title">${escHtml(o.title)}</span>${o.under ? `<span class="fn-suggest__under">${escHtml(o.under)}</span>` : ''}</div>`).join('');
+  },
+
+  pickFnNameSuggestion(i) {
+    const m = state.fnModal;
+    const o = state.fnSuggest && state.fnSuggest.list[i];
+    if (!m || !o) return;
+    m.draft.proposed_function_name = o.title;
+    const input = document.getElementById('fn-modal-name-input');
+    if (input) input.value = o.title;
+    this.hideFnNameSuggestions();
+    this.checkFnModalTitle(o.title);
+  },
+
+  hideFnNameSuggestions() {
+    state.fnSuggest = { list: [], at: -1 };
+    this._paintFnNameSuggestions();
+  },
+
+  // Arrow keys move through the list, Enter takes the marked title, Escape closes the list.
+  fnNameSuggestKey(event) {
+    const s = state.fnSuggest;
+    if (!s || !s.list.length) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      s.at = s.at < 0 ? (step > 0 ? 0 : s.list.length - 1) : (s.at + step + s.list.length) % s.list.length;
+      this._paintFnNameSuggestions();
+      const el = document.getElementById('fn-suggest-' + s.at);
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'Enter' && s.at >= 0) {
+      event.preventDefault();
+      this.pickFnNameSuggestion(s.at);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      if (event.stopPropagation) event.stopPropagation();
+      this.hideFnNameSuggestions();
+    }
   },
 
   // Live message under Function Name while typing (no re-render, so the cursor stays put).
@@ -8109,7 +8209,7 @@ const app = {
         const pn = room.parent.proposed_function_name || 'the parent';
         toast('Not saved', { type: 'error', description: room.left <= 0
           ? `No ${noun}s left in ${pn}: all ${formatNumber(room.limit)} are already allocated to its sub-functions.`
-          : `Only ${formatNumber(room.left)} ${plural(room.left)} left in ${pn}: it has ${formatNumber(room.limit)}, and ${formatNumber(room.limit - room.left)} are already allocated to its other sub-functions.` });
+          : `Only ${formatNumber(room.left)} ${plural(room.left)} left in ${pn}: it has ${formatNumber(room.limit)}${room.limit - room.left > 0 ? `, and ${formatNumber(room.limit - room.left)} ${room.limit - room.left === 1 ? 'is' : 'are'} already allocated to its other sub-functions` : ''}.` });
         renderPhase3();
         return;
       }

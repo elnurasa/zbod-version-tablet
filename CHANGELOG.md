@@ -2,6 +2,36 @@
 
 Notable implemented features, in the order the codebase evolved. Dates reflect the working session in which each change was made.
 
+## 2026-11-30 — C-level account: full access to workshops
+
+- A C-level account has full access to the workshops of the structures assigned to it: start (New Workshop or AS-IS Baseline), resume, edit, complete, submit for HR review, **Edit as new version**, and delete (the delete button is now shown to it too).
+- It still cannot change the structure's current data: AS-IS functions and Excel upload, targets, AS-IS metrics, Key Findings, creating or deleting structures. Admin and HRBP are unchanged. No database change is needed.
+- Manager / professional limit message: "1 is already allocated" (was "1 are"), and the part about other sub-functions is left out when none is allocated.
+
+## 2026-11-26 — AS-IS Metrics: "Read" window for long text
+
+- Every filled free-text metric (Complex Manual Based Process and Job, Shared Services Opportunities, Automation & AI Opportunities, Outsourcing Opportunity, and the "Other" text of Shadow Support Functions) has a **Read** button. It opens the whole text in a window.
+- In the window, a numbered list typed on one line ("1. … 2. …") is shown one item per line. This is display only; the saved text is not changed.
+- **Edit text** in the window (only for people who may edit the structure) gives a large box where Enter starts a new line. A text with several lines is edited there only, so the line breaks are not lost.
+- The window closes with ×, Close, Escape or a click outside. While editing, only Save or Cancel (or ×) closes it.
+- Number and choice fields are unchanged. Nothing in the database changes.
+
+## 2026-11-26 — New Workshop: Function Name suggests AS-IS titles
+
+- In the Add Function and Edit Function windows of a New Workshop, typing in Function Name shows the structure's AS-IS function titles that contain the typed letters, those starting with them first. Under each title is the function it reports to in the AS-IS.
+- Clicking a suggestion, or choosing it with the arrow keys and Enter, writes that title into the field. Only the name is filled; the other fields stay as they are. Escape closes the list, and any other name can still be typed.
+- A title already used in the workshop is not offered, because titles must be unique.
+- AS-IS Baseline workshops are not affected.
+
+## 2026-11-26 — Structure page: "Go to bottom" button in Current Functions
+
+- While reading Current Functions (AS-IS Baseline), a "Go to bottom" button appears at the lower right of the screen and scrolls to the end of the page. It hides at the top of the page, near the end, and on other pages. Nothing in the data changes.
+
+## 2026-11-26 — Landing page: Function Categorization Matrix removed
+
+- The "Function Categorization Matrix" block (A Strategic, B Core Operations, C Efficiency, D Non-Core) is no longer shown on the landing page or in the Admin Panel, and its Edit action is gone.
+- The text saved for it is not deleted: it stays in the database as it was.
+
 ## 2026-11-23 — Strategic Overview: one table for everyone
 
 - The Strategic Overview on the landing page is no longer kept per C-level and area. Every account (admin, HRBP, CxO) sees the same single table, and the C-level picker is gone. Only the admin edits it.
