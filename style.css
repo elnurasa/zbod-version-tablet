@@ -2779,7 +2779,7 @@ select.metric-input-field { appearance: auto; cursor: pointer; }
 }
 
 /* Structure page: "Go to bottom" while reading Current Functions (AS-IS Baseline). Below dialogs. */
-.asis-scroll-down { position: fixed; right: 24px; bottom: 24px; z-index: 40; display: inline-flex; align-items: center; gap: 8px; padding: 12px 18px; border: none; border-radius: 999px; background: #2E642C; color: #fff; font-size: 13px; font-weight: 700; box-shadow: 0 8px 24px rgba(24, 64, 22, 0.28); cursor: pointer; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s ease; }
+.asis-scroll-down { position: fixed; right: 16px; bottom: 16px; z-index: 40; display: inline-flex; align-items: center; gap: 6px; padding: 9px 14px; border: none; border-radius: 999px; background: #2E642C; color: #fff; font-size: 13px; font-weight: 700; box-shadow: 0 8px 24px rgba(24, 64, 22, 0.28); cursor: pointer; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s ease; }
 .asis-scroll-down--visible { opacity: 1; visibility: visible; transform: none; }
 .asis-scroll-down:hover { background: #184016; }
 .asis-scroll-down:focus-visible { outline: 3px solid rgba(15, 60, 118, 0.45); outline-offset: 2px; }
@@ -2812,3 +2812,14 @@ select.metric-input-field { appearance: auto; cursor: pointer; }
 .metric-reader__input { width: 100%; min-height: 300px; font-size: 15px; line-height: 1.7; resize: vertical; }
 .metric-reader__foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px; border-top: 1px solid #e5e7eb; }
 @media print { .metric-reader { display: none; } }
+
+/* New Workshop, Phase 2: manager / professional limit exceeded */
+#phase3-header { position: relative; }
+.p3-limit-mark { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex-shrink: 0; border: none; border-radius: 50%; background: #dc2626; color: #fff; font-size: 17px; font-weight: 800; line-height: 1; }
+.p3-limit-mark--button { cursor: pointer; box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.18); }
+.p3-limit-notice { position: absolute; top: calc(100% + 10px); left: 50%; transform: translateX(-50%); z-index: 60; width: min(640px, calc(100vw - 32px)); max-height: 60vh; overflow-y: auto; padding: 14px 18px; background: #fff; border: 1.5px solid #fca5a5; border-radius: 14px; box-shadow: 0 16px 40px rgba(153, 27, 27, 0.18); }
+.p3-limit-notice__head { display: flex; align-items: center; gap: 10px; font-weight: 700; color: #991b1b; font-size: 15px; }
+.p3-limit-notice__x { margin-left: auto; padding: 4px; color: #9ca3af; }
+.p3-limit-notice__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0 4px; font-size: 13px; line-height: 1.6; color: #1f2937; }
+.p3-limit-notice__row + .p3-limit-notice__row { border-top: 1px solid #fee2e2; margin-top: 6px; }
+.p3-limit-notice__row p { margin: 0; flex: 1 1 320px; }

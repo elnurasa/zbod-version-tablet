@@ -106,7 +106,13 @@ async function sbOutboxPut(entry, id) {
   const o = sbOutboxRead();
   const key = sbOutboxKey(entry.table, id);
   const prev = o[key];
-  o[key] = { ...entry, uid, attempts: prev ? prev.attempts : 0, queuedAt: prev ? prev.queuedAt : Date.now() };
+  const a = prev && prev.ctx, b = entry.ctx;
+  const ctx = a && b ? {
+    update: a.update || b.update, typed: a.typed || b.typed,
+    patch: a.patch || b.patch ? { ...a.patch, ...b.patch } : undefined,
+    knewCompleted: !!(a.knewCompleted && b.knewCompleted),
+  } : (b || a || null);
+  o[key] = { ...entry, ctx, uid, attempts: prev ? prev.attempts : 0, queuedAt: prev ? prev.queuedAt : Date.now() };
   sbOutboxWrite(o);
 }
 // Tombstones: ids deleted on this device. Until the cloud confirms the delete (the row stops coming
@@ -123,6 +129,178 @@ function sbForgetTombstones(table, cloudIdSet) {
   Object.keys(t[table]).forEach(id => { if (!cloudIdSet.has(id)) delete t[table][id]; });
   sbTombWrite(t);
 }
+// ═══════════════════════════════════════════
+// WRITES FROM A PAGE THAT IS BEHIND THE CLOUD
+// A page that has not been refreshed can still write: into a workshop someone else has completed (the
+// finished report changed), into a workshop or structure someone else has deleted (it came back), or
+// past a parent's manager / professional limit that someone else has just used up. Each write is now
+// checked against the cloud first; one that would do any of these is not sent, and the app is told so
+// that it can show the cloud's version. With no connection nothing is checked here: the write waits in
+// the retry queue and is checked when it is sent.
+// ═══════════════════════════════════════════
+const SB_KNOWN_KEY = 'zbod_sb_known';
+const SB_PARENT = { workshops: ['divisions', 'division_id'], as_is_functions: ['divisions', 'division_id'], workshop_functions: ['workshops', 'workshop_id'] };
+let sbKnown = null, sbKnownTimer = null, sbOnBlocked = null, sbLocalWsStatus = null;
+const sbParentCache = new Map();
+function sbSetBlockedHandler(fn) { sbOnBlocked = fn; }
+function sbSetLocalWorkshopStatus(fn) { sbLocalWsStatus = fn; }
+// Ids this computer has seen in the cloud. A row that was seen and is gone was deleted; one never seen
+// may simply not have been uploaded yet.
+function sbKnownAll() {
+  if (!sbKnown) { try { sbKnown = JSON.parse(localStorage.getItem(SB_KNOWN_KEY) || '{}') || {}; } catch (_) { sbKnown = {}; } }
+  return sbKnown;
+}
+function sbKnownSave() {
+  if (sbKnownTimer) return;
+  sbKnownTimer = setTimeout(() => { sbKnownTimer = null; if (sbKnown) { try { localStorage.setItem(SB_KNOWN_KEY, JSON.stringify(sbKnown)); } catch (_) {} } }, 400);
+}
+function sbRemember(table, ids) { const t = (sbKnownAll()[table] = sbKnownAll()[table] || {}); ids.forEach(id => { if (id != null) t[id] = 1; }); sbKnownSave(); }
+function sbForgetKnown(table, id) { const t = sbKnownAll()[table]; if (t && t[id]) { delete t[id]; sbKnownSave(); } sbParentCache.delete(table + '|' + id); }
+function sbIsKnown(table, id) { return !!(sbKnownAll()[table] || {})[id]; }
+function sbResetKnown() { if (sbKnownTimer) clearTimeout(sbKnownTimer); sbKnownTimer = null; sbKnown = null; sbParentCache.clear(); }
+
+async function sbFetchWhere(table, column, value) {
+  try {
+    const { data, error } = await supabase.from(table).select('*').eq(column, value);
+    if (error) return null;
+    if (!data || data.length < SB_PAGE) return data || [];
+    const all = await sbSelectAll(supabase, table, 'id', [column, value]);
+    return all.error ? null : all.data;
+  } catch (_) { return null; }
+}
+// { ok:false } when the cloud cannot be asked; otherwise the row, or null when it is not there. A row
+// found is remembered for two seconds (a copy of a long structure asks about one parent hundreds of times).
+async function sbFetchOne(table, id, fresh) {
+  const key = table + '|' + id;
+  const hit = sbParentCache.get(key);
+  if (!fresh && hit && Date.now() - hit.at < 2000) return { ok: true, row: hit.row };
+  const rows = await sbFetchWhere(table, 'id', id);
+  if (!rows) return { ok: false };
+  const row = rows[0] || null;
+  if (row) sbParentCache.set(key, { at: Date.now(), row }); else sbParentCache.delete(key);
+  return { ok: true, row };
+}
+// What was deleted: the highest thing that is gone (a workshop may be gone because its structure is).
+async function sbGoneInfo(table, id, child) {
+  if (table === 'workshops' && sbParentResolver) {
+    let div = null;
+    try { div = (sbParentResolver('workshop_functions', child) || []).find(x => x.table === 'divisions'); } catch (_) {}
+    if (div && div.row) {
+      const d = await sbFetchOne('divisions', div.row.id, true);
+      if (d.ok && !d.row) return { reason: 'gone', table: 'divisions', id: div.row.id };
+    }
+  }
+  return { reason: 'gone', table, id };
+}
+// Seen before and not there now -- and this session is still signed in (without a session the database
+// answers every read with "nothing", which must not be taken for a deletion).
+async function sbReallyGone(table, id) { return sbIsKnown(table, id) && !!(await sbCurrentUid()); }
+// A typed manager / professional number checked against what the cloud holds now. This computer's
+// changes that are still waiting to be sent count as made (offline, a parent is raised before its child).
+async function sbLimitBroken(row, patch) {
+  const fields = ['manager_count', 'professional_count'].filter(k => patch && k in patch);
+  if (!fields.length) return null;
+  const cloud = await sbFetchWhere('workshop_functions', 'workshop_id', row.workshop_id);
+  const cur = cloud && cloud.find(x => x.id === row.id);
+  if (!cur) return null;
+  const waiting = new Map(Object.values(sbOutboxRead())
+    .filter(e => e.op === 'upsert' && e.table === 'workshop_functions' && e.row && e.row.workshop_id === row.workshop_id)
+    .map(e => [e.row.id, e.row]));
+  const rows = cloud.map(x => waiting.get(x.id) || x);
+  const num = v => (v === null || v === undefined || v === '' ? null : Number(v) || 0);
+  const sum = (list, k) => list.reduce((t, x) => t + (num(x[k]) || 0), 0);
+  for (const k of fields) {
+    const next = num(row[k]), was = num(cur[k]);
+    if (next === null) continue;
+    const parent = row.parent_id ? rows.find(x => x.id === row.parent_id) : null;
+    const overParent = parent && num(parent[k]) !== null && next > (was || 0)
+      && sum(rows.filter(x => x.parent_id === parent.id && x.id !== row.id), k) + next > num(parent[k]);
+    const held = sum(rows.filter(x => x.parent_id === row.id), k);
+    const underKids = held > 0 && next < held && (was === null || next < was);
+    if (overParent || underKids) return { reason: 'limit', table: 'workshop_functions', id: row.id, field: k, workshopId: row.workshop_id, rows: cloud };
+  }
+  return null;
+}
+async function sbCompletedInfo(id, row) {
+  return { reason: 'completed', table: 'workshops', id, row, rows: await sbFetchWhere('workshop_functions', 'workshop_id', id) };
+}
+// null = the write may be sent. ctx is taken at the moment of the change (see sbWriteContext).
+async function sbBlockedReason(table, row, ctx) {
+  if (!supabase || !supabaseAvailable || !row) return null;
+  const up = SB_PARENT[table];
+  if (up) {
+    const [ptable, pcol] = up, pid = row[pcol];
+    const p = await sbFetchOne(ptable, pid, ctx.typed);
+    if (!p.ok) return null;
+    if (!p.row) return (await sbReallyGone(ptable, pid)) ? sbGoneInfo(ptable, pid, row) : null;
+    if (table === 'workshop_functions' && p.row.status === 'completed' && !ctx.knewCompleted) return sbCompletedInfo(pid, p.row);
+  }
+  if (table === 'workshops' && !ctx.knewCompleted) {
+    const self = await sbFetchOne('workshops', row.id, ctx.typed);
+    // (the same completion time = our own completion arrived, only its answer was lost)
+    if (self.ok && self.row && self.row.status === 'completed'
+      && !(row.completed_at && self.row.completed_at && sbSameValue(self.row.completed_at, row.completed_at))) return sbCompletedInfo(row.id, self.row);
+  }
+  if (ctx.typed && table === 'workshop_functions') return sbLimitBroken(row, ctx.patch);
+  return null;
+}
+function sbBlock(info) {
+  // (a deleted row stays "known", so later writes of this page are refused too, not uploaded again)
+  if (info.table && info.id != null) {
+    sbOutboxDrop(info.table, info.id);
+    if (info.reason === 'gone' && sbIsTombstoned(info.table, info.id)) return false;   // deleted on this computer
+  }
+  try { if (sbOnBlocked) sbOnBlocked(info); } catch (e) { console.warn('blocked-write handler failed:', e); }
+  return false;
+}
+function sbWriteContext(table, row, change) {
+  const wsId = table === 'workshop_functions' ? row.workshop_id : table === 'workshops' ? row.id : null;
+  // Did this computer know the workshop was completed BEFORE this change?
+  const before = table === 'workshops' && change && change.base && 'status' in change.base
+    ? change.base.status : (wsId != null && sbLocalWsStatus ? sbLocalWsStatus(wsId) : undefined);
+  return {
+    update: !!change,
+    typed: !!(change && change.checkLimit),
+    patch: change && change.checkLimit ? change.patch : undefined,
+    knewCompleted: before === 'completed',
+  };
+}
+// This computer's own completion has reached the cloud: its changes still waiting were made before it.
+function sbOwnCompletion(table, row, waiting) {
+  if (table !== 'workshops' || !row || row.status !== 'completed') return;
+  const o = sbOutboxRead(); let hit = false;
+  Object.values(o).concat(waiting || []).forEach(e => {
+    if (e.table === 'workshop_functions' && e.row && e.row.workshop_id === row.id) { e.ctx = { ...(e.ctx || {}), knewCompleted: true }; hit = true; }
+  });
+  if (hit) sbOutboxWrite(o);
+}
+function sbSaveRow(table, row, change) {
+  const ctx = sbWriteContext(table, row, change);
+  return sbQueueWrite(async () => {
+    // a typed number still waiting in the retry queue goes with this write, so it is checked too
+    const waiting = row.id != null ? sbOutboxRead()[sbOutboxKey(table, row.id)] : null;
+    const use = waiting && waiting.ctx && waiting.ctx.typed ? { ...ctx, typed: true, patch: { ...waiting.ctx.patch, ...ctx.patch } } : ctx;
+    const blocked = await sbBlockedReason(table, row, use);
+    if (blocked) { if (row.id != null) sbOutboxDrop(table, row.id); return sbBlock(blocked); }
+    const ok = await (change ? sbPatchRow(table, row, change, use) : sbUpsert(table, row, 'id', use));
+    if (ok === true && !use.knewCompleted) sbOwnCompletion(table, row);
+    return ok;
+  });
+}
+// A refused row is missing a parent: only the parents the cloud really does not have are sent from this
+// computer (an existing one is never overwritten with the local copy), and a deleted one stays deleted.
+async function sbSendParents(table, row) {
+  const parents = (sbParentResolver(table, row) || []).filter(p => !sbIsTombstoned(p.table, p.row && p.row.id));
+  for (const p of parents) {
+    const id = p.row && p.row.id;
+    const there = await sbFetchOne(p.table, id, true);
+    if (there.ok && there.row) continue;
+    if (there.ok && await sbReallyGone(p.table, id)) return { gone: { reason: 'gone', table: p.table, id } };
+    await sbTryUpsert(p.table, p.row, p.onConflict || 'id');
+  }
+  return { count: parents.length };
+}
+
 function sbOutboxHas(table, id) { return sbOutboxKey(table, id) in sbOutboxRead(); }
 function sbOutboxDrop(table, id) {
   const o = sbOutboxRead(); const key = sbOutboxKey(table, id);
@@ -184,7 +362,7 @@ async function sbTryUpsert(table, payload, onConflict) {
   return { ok: false, error: tooFarBehind };
 }
 
-async function sbUpsert(table, payload, onConflict) {
+async function sbUpsert(table, payload, onConflict, ctx) {
   if (!supabase || !supabaseAvailable) return null;
   const single = !Array.isArray(payload);
   const rowId = single ? (payload.id !== undefined ? payload.id : payload[onConflict]) : null;
@@ -196,19 +374,20 @@ async function sbUpsert(table, payload, onConflict) {
   // the local copy first, then the row again — that is what turns "never syncs" into "syncs".
   if (!r.ok && r.error && r.error.code === '23503' && sbParentResolver && single) {
     try {
-      const parents = (sbParentResolver(table, payload) || []).filter(p => !sbIsTombstoned(p.table, p.row && p.row.id));
-      for (const p of parents) await sbTryUpsert(p.table, p.row, p.onConflict || 'id');
-      if (parents.length) r = await sbTryUpsert(table, payload, onConflict);
+      const up = await sbSendParents(table, payload);
+      if (up.gone) return sbBlock(up.gone);
+      if (up.count) r = await sbTryUpsert(table, payload, onConflict);
     } catch (_) {}
   }
 
   if (r.ok) {
+    sbRemember(table, [].concat(payload).map(x => x && x.id));
     if (single && rowId != null) sbOutboxDrop(table, rowId);
     return true;
   }
   console.warn('Supabase operation failed:', r.error);
   const retry = single && rowId != null;
-  if (retry) await sbOutboxPut({ op: 'upsert', table, onConflict, row: payload }, rowId);
+  if (retry) await sbOutboxPut({ op: 'upsert', table, onConflict, row: payload, ctx: ctx || null }, rowId);
   sbNoteWriteFailure(r.error, { table, op: 'upsert', retry });
   return null;
 }
@@ -248,11 +427,11 @@ function sbSameValue(a, b) {
   }
   return String(a).toLowerCase() === String(b).toLowerCase() && /^(true|false)$/i.test(String(a));
 }
-async function sbPatchRow(table, full, change) {
+async function sbPatchRow(table, full, change, ctx) {
   if (!supabase || !supabaseAvailable) return null;
   const id = full && full.id;
   // A row still waiting in the retry queue (or deleted here) goes whole, as before: it carries this change too.
-  if (id == null || !change || sbOutboxHas(table, id) || sbIsTombstoned(table, id)) return sbUpsert(table, full, 'id');
+  if (id == null || !change || sbOutboxHas(table, id) || sbIsTombstoned(table, id)) return sbUpsert(table, full, 'id', ctx);
   let patch = { ...change.patch }, base = { ...change.base };
   for (let attempt = 0; attempt < 3; attempt++) {
     let res;
@@ -273,24 +452,24 @@ async function sbPatchRow(table, full, change) {
         if (!Object.keys(patch).some(k => k !== 'updated_at')) return true;
         continue;
       }
-      return sbUpsert(table, full, 'id');
+      return sbUpsert(table, full, 'id', ctx);
     }
-    if (res && res.data && res.data.length) return true;
+    if (res && res.data && res.data.length) { sbRemember(table, [id]); return true; }
     // Nothing matched: the row is not in the cloud yet, or someone changed these fields meanwhile.
     let cur = null;
     try {
       const r = await supabase.from(table).select('*').eq('id', id);
       if (r.error) throw r.error;
       cur = (r.data || [])[0] || null;
-    } catch (_) { return sbUpsert(table, full, 'id'); }
-    if (!cur) return sbUpsert(table, full, 'id');
+    } catch (_) { return sbUpsert(table, full, 'id', ctx); }
+    if (!cur) return (await sbReallyGone(table, id)) ? sbBlock({ reason: 'gone', table, id }) : sbUpsert(table, full, 'id', ctx);
     // Nobody changed these fields, the cloud only stores them in another form: write them as they are.
     if (Object.keys(base).every(k => sbSameValue(cur[k], base[k]))) {
       try {
         const { error } = await supabase.from(table).update(patch).eq('id', id);
         if (error) throw error;
         return true;
-      } catch (_) { return sbUpsert(table, full, 'id'); }
+      } catch (_) { return sbUpsert(table, full, 'id', ctx); }
     }
     const add = SB_ADDITIVE[table] || [];
     try {
@@ -323,14 +502,15 @@ async function sbPatchRow(table, full, change) {
     const { error } = await supabase.from(table).update(patch).eq('id', id);
     if (error) throw error;
     return true;
-  } catch (_) { return sbUpsert(table, full, 'id'); }
+  } catch (_) { return sbUpsert(table, full, 'id', ctx); }
 }
 
 // Deletes follow the same rule: a delete that failed is remembered and re-sent, and any pending
 // upsert of the same row is replaced (the delete is the newer intent).
-async function sbDeleteRow(table, column, id) {
+async function sbDeleteRow(table, column, id, guard) {
   if (!supabase || !supabaseAvailable) return null;
   sbAddTombstone(table, id);
+  sbForgetKnown(table, id);
   try {
     const { error } = await supabase.from(table).delete().eq(column, id);
     if (error) throw error;
@@ -338,7 +518,7 @@ async function sbDeleteRow(table, column, id) {
     return true;
   } catch (e) {
     console.warn('Supabase delete failed:', e);
-    await sbOutboxPut({ op: 'delete', table, column, id }, id);
+    await sbOutboxPut({ op: 'delete', table, column, id, ...(guard || {}) }, id);
     sbNoteWriteFailure(e, { table, op: 'delete', retry: true });
     return null;
   }
@@ -370,15 +550,42 @@ async function sbFlushOutbox() {
       for (const [key, e] of entries) {
         let ok = false, err = null;
         if (e.op === 'delete') {
+          // removing a function from a workshop someone else has meanwhile completed
+          const blocked = e.row ? await sbBlockedReason(e.table, e.row, e.ctx || {}) : null;
+          if (blocked) {
+            const now = sbOutboxRead(); delete now[key]; sbOutboxWrite(now);
+            if (blocked.reason === 'completed') { sbClearTombstone(e.table, e.id); sbRemember(e.table, [e.id]); }
+            sbBlock(blocked);
+            continue;
+          }
           try { const { error } = await supabase.from(e.table).delete().eq(e.column, e.id); if (error) throw error; ok = true; } catch (x) { err = x; }
         } else {
-          let r = await sbTryUpsert(e.table, e.row, e.onConflict);
-          if (!r.ok && r.error && r.error.code === '23503' && sbParentResolver) {
-            try {
-              const parents = (sbParentResolver(e.table, e.row) || []).filter(p => !sbIsTombstoned(p.table, p.row && p.row.id));
-              for (const p of parents) await sbTryUpsert(p.table, p.row, p.onConflict || 'id');
-              if (parents.length) r = await sbTryUpsert(e.table, e.row, e.onConflict);
-            } catch (_) {}
+          const ctx = e.ctx || sbWriteContext(e.table, e.row || {}, null);
+          let blocked = await sbBlockedReason(e.table, e.row, ctx);
+          // an edit of a row that has meanwhile been deleted must not create it again
+          if (!blocked && ctx.update && e.row && sbIsKnown(e.table, e.row.id)) {
+            const self = await sbFetchOne(e.table, e.row.id, true);
+            if (self.ok && !self.row && await sbReallyGone(e.table, e.row.id)) blocked = { reason: 'gone', table: e.table, id: e.row.id };
+          }
+          let r = null;
+          if (!blocked) {
+            r = await sbTryUpsert(e.table, e.row, e.onConflict);
+            if (!r.ok && r.error && r.error.code === '23503' && sbParentResolver) {
+              try {
+                const up = await sbSendParents(e.table, e.row);
+                if (up.gone) blocked = up.gone;
+                else if (up.count) r = await sbTryUpsert(e.table, e.row, e.onConflict);
+              } catch (_) {}
+            }
+          }
+          if (blocked) {
+            const now = sbOutboxRead(); delete now[key]; sbOutboxWrite(now);
+            sbBlock(blocked);
+            continue;
+          }
+          if (r.ok && e.row) {
+            sbRemember(e.table, [e.row.id]);
+            if (!ctx.knewCompleted) sbOwnCompletion(e.table, e.row, entries.map(x => x[1]));
           }
           ok = r.ok; err = r.error;
         }
@@ -426,22 +633,63 @@ if (typeof window !== 'undefined') {
 // order the app issued them, which is always parent-before-child. Reads are not queued — they can
 // safely run in parallel.
 let sbWriteChain = Promise.resolve();
+let sbSending = 0;
 function sbQueueWrite(fn) {
   const run = () => fn();
+  sbSending++;
   const next = sbWriteChain.then(run, run);
-  sbWriteChain = next.catch(() => {});
+  const done = () => { sbSending--; };
+  sbWriteChain = next.then(done, done);
   return next;
+}
+// Changes still on their way would be lost for the other users if the page were closed now.
+function sbUnsentCount() { return sbSending; }
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('beforeunload', e => {
+    if (sbSending > 0 && supabaseAvailable) { e.preventDefault(); e.returnValue = ''; }
+  });
+}
+
+// ═══════════════════════════════════════════
+// READING WHOLE TABLES
+// The database hands out at most 1000 rows per request. A single request therefore returned only the
+// first 1000: the rest looked deleted, and the merge took them off this computer. Every table is read
+// in pages that continue after the last key received (so a row added or removed meanwhile cannot make
+// another one be skipped) until a page comes back empty. If any page fails, the whole read fails and
+// the local copy stays as it is.
+// ═══════════════════════════════════════════
+const SB_PAGE = 1000;
+async function sbSelectAll(db, table, key, where) {
+  const all = [];
+  let after = null;
+  for (;;) {
+    let q = db.from(table).select('*');
+    if (where) q = q.eq(where[0], where[1]);
+    if (after !== null) q = q.gt(key, after);
+    const { data, error } = await q.order(key, { ascending: true }).limit(SB_PAGE);
+    if (error) return { data: null, error };
+    if (!data || !data.length) return { data: all, error: null };
+    all.push(...data);
+    after = data[data.length - 1][key];
+  }
+}
+// All rows of a table, in the order the app expects them.
+async function sbLoadTable(table, key, orderBy) {
+  const rows = await sbRun(db => sbSelectAll(db, table, key));
+  if (!rows) return rows;
+  const value = r => (r[orderBy] === null || r[orderBy] === undefined ? '' : r[orderBy]);
+  return rows.sort((a, b) => (value(a) < value(b) ? -1 : value(a) > value(b) ? 1 : 0));
 }
 
 // ═══════════════════════════════════════════
 // DIVISIONS CRUD
 // ═══════════════════════════════════════════
 async function sbLoadDivisions() {
-  return sbRun(db => db.from('divisions').select('*').order('created_at', { ascending: true }));
+  return sbLoadTable('divisions', 'id', 'created_at');
 }
 
 async function sbSaveDivision(division, change) {
-  return sbQueueWrite(() => (change ? sbPatchRow('divisions', division, change) : sbUpsert('divisions', division, 'id')));
+  return sbSaveRow('divisions', division, change);
 }
 
 async function sbDeleteDivision(id) {
@@ -452,11 +700,11 @@ async function sbDeleteDivision(id) {
 // WORKSHOPS CRUD
 // ═══════════════════════════════════════════
 async function sbLoadWorkshops() {
-  return sbRun(db => db.from('workshops').select('*').order('created_at', { ascending: true }));
+  return sbLoadTable('workshops', 'id', 'created_at');
 }
 
 async function sbSaveWorkshop(workshop, change) {
-  return sbQueueWrite(() => (change ? sbPatchRow('workshops', workshop, change) : sbUpsert('workshops', workshop, 'id')));
+  return sbSaveRow('workshops', workshop, change);
 }
 
 // One row as the cloud has it now (null when offline or not there).
@@ -478,6 +726,8 @@ async function sbDeleteWorkshop(id) {
 async function sbDeleteWorkshopSafe(id) {
   if (!supabase || !supabaseAvailable) return { ok: true };
   sbAddTombstone('workshops', id);
+  const wasKnown = sbIsKnown('workshops', id);
+  sbForgetKnown('workshops', id);
   return sbQueueWrite(async () => {
     try {
       const { error } = await supabase.from('workshops').delete().eq('id', id);
@@ -486,6 +736,7 @@ async function sbDeleteWorkshopSafe(id) {
     } catch (e) {
       console.warn('sbDeleteWorkshopSafe failed:', e);
       sbClearTombstone('workshops', id);          // the workshop stays (locally too), so it must keep loading
+      if (wasKnown) sbRemember('workshops', [id]);
       sbNoteWriteFailure(e);
       return { ok: false };
     }
@@ -496,26 +747,34 @@ async function sbDeleteWorkshopSafe(id) {
 // WORKSHOP FUNCTIONS CRUD
 // ═══════════════════════════════════════════
 async function sbLoadFunctions() {
-  return sbRun(db => db.from('workshop_functions').select('*').order('function_number', { ascending: true }));
+  return sbLoadTable('workshop_functions', 'id', 'function_number');
 }
 
 async function sbSaveFunction(fn, change) {
-  return sbQueueWrite(() => (change ? sbPatchRow('workshop_functions', fn, change) : sbUpsert('workshop_functions', fn, 'id')));
+  return sbSaveRow('workshop_functions', fn, change);
 }
 
-async function sbDeleteFunction(id) {
-  return sbQueueWrite(() => sbDeleteRow('workshop_functions', 'id', id));
+async function sbDeleteFunction(id, row) {
+  // removing a function from a workshop someone else has completed would change the finished report
+  const ctx = row ? sbWriteContext('workshop_functions', row, null) : null;
+  return sbQueueWrite(async () => {
+    if (ctx) {
+      const blocked = await sbBlockedReason('workshop_functions', row, ctx);
+      if (blocked) return sbBlock(blocked);
+    }
+    return sbDeleteRow('workshop_functions', 'id', id, row ? { row, ctx } : null);
+  });
 }
 
 // ═══════════════════════════════════════════
 // AS-IS FUNCTIONS CRUD
 // ═══════════════════════════════════════════
 async function sbLoadAsIsFunctions() {
-  return sbRun(db => db.from('as_is_functions').select('*').order('created_at', { ascending: true }));
+  return sbLoadTable('as_is_functions', 'id', 'created_at');
 }
 
 async function sbSaveAsIsFunction(fn, change) {
-  return sbQueueWrite(() => (change ? sbPatchRow('as_is_functions', fn, change) : sbUpsert('as_is_functions', fn, 'id')));
+  return sbSaveRow('as_is_functions', fn, change);
 }
 
 async function sbDeleteAsIsFunction(id) {
@@ -546,6 +805,7 @@ async function sbAuthSignIn(email, password) {
 
 async function sbAuthSignOut() {
   if (!supabase || !supabaseAvailable) return;
+  sbResetKnown();
   try { await supabase.auth.signOut(); } catch (e) { console.warn('signOut failed:', e); }
 }
 
@@ -601,7 +861,7 @@ async function sbCreateAccount(email, password) {
 // Replaces the old `users` table, which stored passwords in plain text.
 // ═══════════════════════════════════════════
 async function sbLoadProfiles() {
-  return sbRun(db => db.from('profiles').select('*').order('created_at', { ascending: true }));
+  return sbLoadTable('profiles', 'id', 'created_at');
 }
 
 async function sbSaveProfile(profile) {
@@ -637,7 +897,7 @@ async function sbDeleteProfile(id) {
 // AAA cards per division are also stored here with box_id = 'aaa_cards_<divisionId>'.
 // ═══════════════════════════════════════════
 async function sbLoadLandingBoxes() {
-  return sbRun(db => db.from('landing_box_settings').select('*').order('position_order', { ascending: true }));
+  return sbLoadTable('landing_box_settings', 'box_id', 'position_order');
 }
 
 async function sbSaveLandingBox(entry) {
@@ -664,6 +924,8 @@ async function sbLoadAll() {
       sbLoadLandingBoxes(),
       sbLoadProfiles(),
     ]);
+    [['divisions', divisions], ['workshops', workshops], ['workshop_functions', functions], ['as_is_functions', asIsFns]]
+      .forEach(([table, rows]) => { if (Array.isArray(rows)) sbRemember(table, rows.map(r => r.id)); });
     // `users` keeps its name through the rest of the app, but the rows are now password-free
     // profiles. RLS returns only what this account may see: every profile for an admin, just
     // their own for anyone else.
@@ -753,6 +1015,10 @@ window.zbodSupabase = {
   sbSetSchemaGapHandler,
   sbSetParentResolver,
   sbSetRebasedHandler,
+  sbSetBlockedHandler,
+  sbSetLocalWorkshopStatus,
+  sbRemember,
+  sbUnsentCount,
   sbFetchRow,
   sbGetFailedWriteCount,
   sbGetLastError,

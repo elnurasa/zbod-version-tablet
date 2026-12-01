@@ -2,6 +2,27 @@
 
 Notable implemented features, in the order the codebase evolved. Dates reflect the working session in which each change was made.
 
+## 2026-11-30 — Pages that are behind, Azerbaijani letters, spaces
+
+- A page that has not been refreshed can no longer change a workshop that someone else has completed, or bring back a workshop, structure or function that someone else has deleted. The change is not saved, the page shows the latest state, and a message says why.
+- Two people typing managers or professionals under the same parent at the same time can no longer pass its limit: the second number is not saved, and the latest figures are shown.
+- Function titles are compared without regard to capitals, to the Azerbaijani İ / I / ı / i, or to extra, double or non-breaking spaces. This covers duplicate titles, parents in the Excel upload and name suggestions.
+- More than 1000 rows in a table are now all loaded. The database returns at most 1000 per request, so with large registers some rows could disappear from the screen (they stayed in the database).
+- The browser asks before a page is closed while a change is still being sent.
+- No database change is needed.
+
+## 2026-11-30 — New Workshop: limits after moving a function
+
+- Moving a function in Phase 1 stays free. On entering Phase 2, a notice at the top lists every parent whose sub-functions hold more managers or professionals than it has, and a red "!" stays in the header while that is so. Nothing is blocked, and the workshop can still be completed.
+- Only a move that actually breaks the limit counts: a function moved earlier that fitted is not converted because of a later move, and a moved function with no managers of its own is not offered.
+- For a function that was moved under a parent and brought managers, the notice offers **Move managers to professionals**: every manager in the moved function (and its sub-functions) is counted as a professional, the parent's managers stay as they are, and the parent's professionals grow by the people who arrived. Span of control is recalculated; headcount and cost of the functions do not change.
+- Limit message: "[parent] has only N professionals" when nothing is allocated yet, and "[parent] has no managers, so its sub-functions cannot have any" when it has 0. The scroll button is a little smaller.
+
+## 2026-11-30 — Faster with large structures
+
+- Structure page: a card's Parent Function box now loads its list when it is opened, instead of every card carrying the full list. The list itself is the same.
+- Analyze AS-IS Baseline, Excel import and Edit as new version save all their rows once at the end, instead of rewriting the list for every field. The results are the same.
+
 ## 2026-11-30 — Long-text button and scroll button
 
 - The button that opens a long AS-IS metric text is now an icon only (two arrows pointing outward), without the word "Read". "Read full text" remains as its tooltip.

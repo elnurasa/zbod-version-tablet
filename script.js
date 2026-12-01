@@ -556,28 +556,71 @@ async function delWs(id) {
   return true;
 }
 
-function getFns() { return lsGet(LS.functions, []); }
+// Writing many rows at once (copying a structure into a workshop, importing a register, a new version):
+// the browser copy is saved once at the end and every row is sent to the cloud once, instead of
+// rewriting the whole list and sending the row again for every field (11 seconds for 500 functions).
+let rowBatch = null;
+function batchList(key) {
+  let list = rowBatch.get(key);
+  if (!list) {
+    const rows = lsGet(key, []);
+    list = { rows, at: new Map(rows.map((r, i) => [r.id, i])), changed: new Set() };
+    rowBatch.set(key, list);
+  }
+  return list;
+}
+function batchPut(key, row) {
+  const list = batchList(key);
+  const i = list.at.get(row.id);
+  if (i === undefined) { list.at.set(row.id, list.rows.length); list.rows.push(row); } else list.rows[i] = row;
+  list.changed.add(row.id);
+}
+function batchUpdate(key, id, updates) {
+  const list = batchList(key);
+  const i = list.at.get(id);
+  if (i !== undefined) batchPut(key, { ...list.rows[i], ...updates, updated_at: new Date().toISOString() });
+}
+function withRowBatch(work) {
+  if (rowBatch) return work();
+  rowBatch = new Map();
+  try { return work(); }
+  finally {
+    const done = rowBatch; rowBatch = null;
+    done.forEach((list, key) => {
+      lsSet(key, list.rows);
+      const sb = window.zbodSupabase;
+      if (sb) list.changed.forEach(id => (key === LS.functions ? sb.sbSaveFunction : sb.sbSaveAsIsFunction)(list.rows[list.at.get(id)]));
+    });
+  }
+}
+
+function getFns() { return rowBatch ? batchList(LS.functions).rows : lsGet(LS.functions, []); }
 function addFn(workshopId, num) {
   const fns = getFns(); const now = new Date().toISOString();
   const fn = { id: genId(), workshop_id: workshopId, function_number: num, proposed_function_name: '', career_level: '', function_structure_type: '', parent_id: '', strategic_justification: '', can_be_eliminated: '', can_be_automated: '', can_be_outsourced: '', justification_alert: null, question1_score: null, question2_score: null, total_score: null, zbod_decision: null, target_headcount: null, target_budget: null, total_hc: null, hc_allocation_percent: null, proposed_hc: null, total_budget: null, cost_allocation_percent: null, proposed_budget: null, proposed_budget_manual: false, manager_count: null, professional_count: null, span_of_control: null, span_alert: null, created_at: now, updated_at: now };
+  if (rowBatch) { batchPut(LS.functions, fn); return fn; }
   fns.push(fn); lsSet(LS.functions, fns);
   if (window.zbodSupabase) window.zbodSupabase.sbSaveFunction(fn);
   return fn;
 }
-function updFn(id, updates) {
+// opts.checkLimit: a number the user typed -- the cloud is asked whether the parent still has room for it.
+function updFn(id, updates, opts) {
+  if (rowBatch) { batchUpdate(LS.functions, id, updates); return; }
   const prev = getFns().find(f => f.id === id);
   const fns = getFns().map(f => f.id === id ? {...f, ...updates, updated_at: new Date().toISOString()} : f);
   lsSet(LS.functions, fns);
   const updated = fns.find(f => f.id === id);
   const change = syncChange(prev, updated);
+  if (change && opts && opts.checkLimit) change.checkLimit = true;
   if (updated && change && window.zbodSupabase) window.zbodSupabase.sbSaveFunction(updated, change);
 }
 function delFn(id) {
+  const row = getFns().find(f => f.id === id);
   lsSet(LS.functions, getFns().filter(f => f.id !== id));
-  if (window.zbodSupabase) window.zbodSupabase.sbDeleteFunction(id);
+  if (window.zbodSupabase) window.zbodSupabase.sbDeleteFunction(id, row);
 }
 
-function getAsIs() { return lsGet(LS.asIs, []); }
+function getAsIs() { return rowBatch ? batchList(LS.asIs).rows : lsGet(LS.asIs, []); }
 
 // Stable id for a row coming from an Excel register: same division + same Function Title always
 // gives the same id, in every browser, so re-importing overwrites rather than adds. Function Title
@@ -606,12 +649,14 @@ function addAsIsFn(divisionId, name, id) {
   // Keep the original created_at — the cloud copy must get the same one the local copy keeps, or
   // the two disagree on row order (sbLoadAsIsFunctions sorts by created_at).
   if (existing >= 0) fn.created_at = ais[existing].created_at;
+  if (rowBatch) { batchPut(LS.asIs, fn); return fn; }
   if (existing >= 0) ais[existing] = fn; else ais.push(fn);
   lsSet(LS.asIs, ais);
   if (window.zbodSupabase) window.zbodSupabase.sbSaveAsIsFunction(fn);
   return fn;
 }
 function updAsIsFn(id, updates) {
+  if (rowBatch) { batchUpdate(LS.asIs, id, updates); return; }
   const prev = getAsIs().find(f => f.id === id);
   const ais = getAsIs().map(f => f.id === id ? {...f, ...updates, updated_at: new Date().toISOString()} : f);
   lsSet(LS.asIs, ais);
@@ -1075,7 +1120,8 @@ function workshopMoveFunction(wsId, fnId, newParentId) {
     const all = getFns().filter(f => f.workshop_id === wsId);
     if (newParentId && (newParentId === fnId || getDescendantIds(fnId, all).has(newParentId))) return null;
     if (ws) wfKeepFiguresUnder(ws, [fnId], () => newParentId || null);
-    updFn(fnId, { parent_id: newParentId || '' });
+    // marked for Phase 2's limit notice (see wfLimitProblems)
+    updFn(fnId, { parent_id: newParentId || '', target_headcount: newParentId ? WF_MOVED : null });
     recomputeAndSaveAllCascaded(wsId, state.phase3Values || {});
     return [];
   }
@@ -1147,7 +1193,14 @@ function workshopEditFigure(wsId, fnId, field, rawValue) {
 // and extra spaces are ignored ("Payroll", " payroll ", "PAYROLL" are one title). Titles identify
 // functions on screen and in the dashboard's parent filter, so two of the same cannot be told apart.
 // These checks only refuse a title; nothing already stored is ever renamed.
-function normFnTitle(t) { return String(t == null ? '' : t).trim().replace(/\s+/g, ' ').toLowerCase(); }
+// Two titles are the same however they are typed: capitals, extra, double or non-breaking spaces, and
+// the Azerbaijani İ / I / ı / i (a plain toLowerCase turns "İ" into "i" plus a hidden dot, so "İnsan"
+// and "insan" counted as different titles).
+function normFnTitle(t) {
+  return String(t == null ? '' : t).normalize('NFC').replace(/[\u200b-\u200d\ufeff]/g, '')
+    .replace(/\u0130/g, 'i').toLowerCase().replace(/\u0131/g, 'i').replace(/i\u0307/g, 'i')
+    .replace(/\s+/g, ' ').trim();
+}
 function findTitleClash(list, title, nameKey, exceptId) {
   const k = normFnTitle(title);
   if (!k) return null;
@@ -1288,7 +1341,7 @@ function importAsIsFunctionsFromWorkbook(divisionId, arrayBuffer) {
     // to report into -- it isn't a function with its own headcount/cost, and isn't created here.
     // Any row whose Parent Function names it simply won't match a sibling below and falls back
     // to "no parent" (reports directly to the division), which is exactly the intended result.
-    if (cols.marker !== undefined && String(row[cols.marker] == null ? '' : row[cols.marker]).trim().toLowerCase() === 'root') { rootNames.push(name.toLowerCase()); continue; }
+    if (cols.marker !== undefined && String(row[cols.marker] == null ? '' : row[cols.marker]).trim().toLowerCase() === 'root') { rootNames.push(normFnTitle(name)); continue; }
     parsedRows.push({
       name,
       parent: cols.parent !== undefined ? String(row[cols.parent] == null ? '' : row[cols.parent]).trim() : '',
@@ -1341,6 +1394,8 @@ function importAsIsFunctionsFromWorkbook(divisionId, arrayBuffer) {
 // leaving Parent Function unset in the manual "Add Function" flow.
 function applyAsIsImportRows(divisionId, parsedRows) {
   const notes = [...(parsedRows.notes || [])];
+  // saved and sent once, when every row and link is in place
+  withRowBatch(() => {
   const nameToId = {};
   const usedIds = new Set();
   const seenNames = new Set();
@@ -1351,7 +1406,7 @@ function applyAsIsImportRows(divisionId, parsedRows) {
     let id = asIsImportId(divisionId, r.name);
     if (usedIds.has(id)) id = genId();   // same Function Title twice in one file
     usedIds.add(id);
-    const key = r.name.toLowerCase();
+    const key = normFnTitle(r.name);
     if (seenNames.has(key)) notes.push(`${r.name}: the title appears more than once; sub-functions are attached to the last one`);
     seenNames.add(key);
     const fn = addAsIsFn(divisionId, r.name, id);
@@ -1373,13 +1428,13 @@ function applyAsIsImportRows(divisionId, parsedRows) {
     while (cur && !seen.has(cur)) { if (cur === childId) return true; seen.add(cur); cur = parentOf[cur]; }
     return false;
   };
-  const divName = ((getDivs().find(d => d.id === divisionId) || {}).structure_name || '').toLowerCase();
+  const divName = normFnTitle((getDivs().find(d => d.id === divisionId) || {}).structure_name);
   // The root (the structure itself) is entered by hand, not imported, so its name is a valid
   // parent that has no row of its own: the structure's name, a ROOT-marked row's name, or, in a
   // file without a ROOT row, the unknown parent name most rows report into. Only other unknown
   // parent names (typos) are reported.
   const rootNames = new Set([divName, ...(parsedRows.rootNames || [])].filter(Boolean));
-  const parentKey = r => (r.parent || '').toLowerCase();
+  const parentKey = r => normFnTitle(r.parent);
   // The root is the name the top functions report into. Those functions have sub-functions of their
   // own, while a misspelt parent name is usually used by a few leaf rows -- so the unknown name whose
   // rows are parents wins, and only then the one used most. (Counting rows alone picked a typo used
@@ -1391,14 +1446,14 @@ function applyAsIsImportRows(divisionId, parsedRows) {
       const k = parentKey(r);
       if (!k || nameToId[k] || rootNames.has(k)) return;
       const u = unknown[k] = unknown[k] || { parents: 0, rows: 0 };
-      u.rows++; if (isParent.has(r.name.toLowerCase())) u.parents++;
+      u.rows++; if (isParent.has(normFnTitle(r.name))) u.parents++;
     });
     const top = Object.keys(unknown).sort((a, b) => unknown[b].parents - unknown[a].parents || unknown[b].rows - unknown[a].rows)[0];
     if (top) rootNames.add(top);
   }
   // A name that is both the ROOT row and a function title cannot tell which rows report to which.
   [...rootNames].filter(k => nameToId[k]).forEach(k => {
-    const t = parsedRows.find(r => r.name.toLowerCase() === k).name;
+    const t = parsedRows.find(r => normFnTitle(r.name) === k).name;
     notes.push(`"${t}" is both the ROOT name and a function title: rows with this parent were put under the function. Leave Parent Function blank for top-level functions`);
   });
   // Closest title for a parent name that is not in the file (one or two letters different).
@@ -1412,14 +1467,14 @@ function applyAsIsImportRows(divisionId, parsedRows) {
     }
     return prev[b.length];
   };
-  const closest = k => { const hit = parsedRows.find(r => k.length > 3 && dist(k, r.name.toLowerCase()) <= 2); return hit ? hit.name : ''; };
+  const closest = k => { const hit = parsedRows.find(r => k.length > 3 && dist(k, normFnTitle(r.name)) <= 2); return hit ? hit.name : ''; };
   const lostByParent = {};
   parsedRows.forEach(r => {
     if (!r.parent) return;
     const selfId = r._id;
-    const parentId = nameToId[r.parent.toLowerCase()];
+    const parentId = nameToId[normFnTitle(r.parent)];
     if (!parentId) {
-      if (!rootNames.has(r.parent.toLowerCase())) (lostByParent[r.parent] = lostByParent[r.parent] || []).push(r.name);
+      if (!rootNames.has(normFnTitle(r.parent))) (lostByParent[r.parent] = lostByParent[r.parent] || []).push(r.name);
       return;
     }
     if (parentId === selfId) { notes.push(`${r.name}: a function cannot be its own parent, placed at the top level`); return; }
@@ -1428,7 +1483,7 @@ function applyAsIsImportRows(divisionId, parsedRows) {
     updAsIsFn(selfId, { parent_id: parentId });
   });
   Object.keys(lostByParent).forEach(p => {
-    const near = closest(p.toLowerCase());
+    const near = closest(normFnTitle(p));
     notes.push(`parent "${p}" was not found in the file${near ? ` (did you mean "${near}"?)` : ''}, placed at the top level: ${lostByParent[p].join(', ')}`);
   });
   // Rule A4: a parent's figure includes its sub-functions. A parent row below the sum of its
@@ -1463,7 +1518,7 @@ function applyAsIsImportRows(divisionId, parsedRows) {
       managers_cost: P.mgrCost, professionals_cost: P.profCost, current_budget: roundMoney(P.mgrCost + P.profCost),
     });
   });
-
+  });
   renderWorkspace();
   toast(`Imported ${parsedRows.length} function${parsedRows.length !== 1 ? 's' : ''} from Excel`);
   if (notes.length) {
@@ -2556,6 +2611,8 @@ function copyAsIsBaselineToWorkshop(divisionId) {
   // AS-IS Baseline section can never be silently dropped when copied into a new workshop.
   asIsFns.forEach(f => { if (!orderedVisited.has(f.id)) { orderedVisited.add(f.id); ordered.push(f); } });
 
+  // every copied function is saved and sent once, when the whole copy is ready
+  withRowBatch(() => {
   const idMap = {};
   // Frozen at copy time, like the As-Is columns: how much of each function the AS-IS data did not
   // give to any sub-function -- 0 for every function without such a gap, so that moving functions
@@ -2612,6 +2669,7 @@ function copyAsIsBaselineToWorkshop(divisionId) {
   // computed here directly, so there is exactly one place (buildCascadedAllocations) that turns
   // percentages into proposed values, for both the initial copy and every later edit.
   recomputeAndSaveAllCascaded(ws.id, {});
+  });
   return ws;
 }
 
@@ -2692,6 +2750,88 @@ function countLeftFor(f, all, field) {
   const others = all.filter(x => x.parent_id === parent.id && x.id !== f.id && x.workshop_id === f.workshop_id)
     .reduce((t, x) => t + (wfCountOf(x, field) || 0), 0);
   return { parent, limit, left: limit - others };
+}
+
+// New Workshop: moving a function in Phase 1 can leave a parent whose sub-functions hold more managers
+// (or professionals) than it has. Phase 1 stays free -- numbers are a Phase 2 matter -- and Phase 2
+// reports it: a notice, and a red mark while it lasts. Nothing is blocked.
+// A function moved under another parent is marked in target_headcount, a column the normal workshop
+// does not use for anything else (only AS-IS Baseline workshops do).
+const WF_MOVED = 1;
+function wfBranch(fn, all) {
+  const ids = getDescendantIds(fn.id, all);
+  return [fn, ...all.filter(x => ids.has(x.id))];
+}
+// Every parent whose sub-functions hold more than it has; for managers, also which moved sub-functions
+// brought managers with them (those are the ones the notice offers to turn into professionals).
+function wfLimitProblems(workshopId) {
+  const ws = getWs().find(w => w.id === workshopId);
+  if (!ws || ws.source === 'as_is_baseline') return [];
+  const all = getFns().filter(f => f.workshop_id === workshopId);
+  const out = [];
+  all.forEach(parent => {
+    const kids = all.filter(x => x.parent_id === parent.id);
+    if (!kids.length) return;
+    ['manager_count', 'professional_count'].forEach(field => {
+      const limit = wfCountOf(parent, field);
+      if (limit === null) return;
+      const held = kids.reduce((t, x) => t + (wfCountOf(x, field) || 0), 0);
+      if (held <= limit) return;
+      // (only a moved function that itself holds managers: they are what counts against this parent)
+      const moved = field !== 'manager_count' ? [] : kids.filter(x => Number(x.target_headcount) === WF_MOVED
+        && (wfCountOf(x, 'manager_count') || 0) > 0);
+      out.push({ parent, field, limit, held, moved });
+    });
+  });
+  return out;
+}
+// A moved function whose new parent is within its managers has settled in: its mark is removed, so a
+// later move under the same parent is not blamed on it. Called when Phase 2 is shown.
+function wfSettleMoved(workshopId, problems) {
+  const over = new Set(problems.filter(x => x.field === 'manager_count').map(x => x.parent.id));
+  getFns().filter(f => f.workshop_id === workshopId && Number(f.target_headcount) === WF_MOVED && !over.has(f.parent_id))
+    .forEach(f => updFn(f.id, { target_headcount: null }));
+}
+// The moved sub-functions of one parent join it with no managers: every manager in them (and in their
+// own sub-functions) is counted as a professional there, and the parent's professionals grow by the
+// people who arrived (its managers stay as they are). An empty professionals box on the parent stays empty.
+function wfMovedManagersToProfessionals(workshopId, parentId) {
+  const problem = wfLimitProblems(workshopId).find(x => x.field === 'manager_count' && x.parent.id === parentId);
+  if (!problem || !problem.moved.length) return null;
+  const all = getFns().filter(f => f.workshop_id === workshopId);
+  const save = (f, values) => {
+    const raw = (state.phase3Values || {})[f.id];
+    if (raw) { delete raw.manager_count; delete raw.professional_count; }
+    updFn(f.id, values);
+  };
+  const parentProf = wfCountOf(problem.parent, 'professional_count');
+  const parentMgr = wfCountOf(problem.parent, 'manager_count');
+  let converted = 0, arrived = 0;
+  problem.moved.forEach(x => {
+    arrived += (wfCountOf(x, 'manager_count') || 0) + (wfCountOf(x, 'professional_count') || 0);
+    wfBranch(x, all).forEach(y => {
+      const mgr = wfCountOf(y, 'manager_count') || 0, prof = wfCountOf(y, 'professional_count') || 0;
+      const values = {};
+      if (mgr > 0) { values.manager_count = 0; values.professional_count = prof + mgr; converted += mgr; }
+      if (y.id === x.id) values.target_headcount = null;
+      if (Object.keys(values).length) save(y, values);
+    });
+  });
+  if (parentProf !== null) save(problem.parent, { manager_count: parentMgr, professional_count: parentProf + arrived });
+  recomputeAndSaveAllCascaded(workshopId, state.phase3Values);
+  return { converted, arrived, parent: problem.parent, parentProf: parentProf === null ? null : parentProf + arrived };
+}
+// The notice shown under the Phase 2 header.
+function wfLimitNoticeHtml(problems) {
+  const name = f => escHtml(f.proposed_function_name || 'Unnamed');
+  const n = (v, noun) => `${formatNumber(v)} ${noun}${Number(v) === 1 ? '' : 's'}`;
+  const rows = problems.map(x => {
+    const noun = WF_COUNT_NOUN[x.field];
+    const fact = `<strong>${name(x.parent)}</strong> has ${n(x.limit, noun)}, but its sub-functions hold ${formatNumber(x.held)}.`;
+    if (!x.moved.length) return `<div class="p3-limit-notice__row"><p>${fact} Adjust the numbers.</p></div>`;
+    return `<div class="p3-limit-notice__row"><p>${fact} Moved under it: <strong>${x.moved.map(name).join(', ')}</strong>. Count ${x.moved.length === 1 ? 'its' : 'their'} managers as professionals?</p><button type="button" class="zbod-btn-primary" style="padding:8px 14px;font-size:12px;" onclick="app.convertMovedManagers('${escHtml(x.parent.id)}')">Move managers to professionals</button></div>`;
+  }).join('');
+  return `<div class="p3-limit-notice" role="alert"><div class="p3-limit-notice__head"><span class="p3-limit-mark" aria-hidden="true">!</span><span>Limit exceeded</span><button type="button" class="p3-limit-notice__x" aria-label="Close" onclick="app.toggleLimitNotice()">${ICONS.x}</button></div>${rows}</div>`;
 }
 
 function calculateWorkshopAllocationTotals(workshopId, phase3Values) {
@@ -3864,17 +4004,6 @@ async function renderWorkspace() {
   const renderAsIsMoney = (label, value, onchange, placeholder) => `<div><span style="${asIsInputLabel}">${label}</span><input ${moneyInputAttrs()} class="zbod-input w-full" style="padding:8px 10px;font-size:14px;" value="${formatMoneyValue(value)}" onchange="${onchange}" placeholder="${placeholder || '0'}"></div>`;
   const renderAsIsPct = (label, value) => `<div><span style="${asIsInputLabel}">${label}</span><span style="${asIsAllocStyle}">${value}</span></div>`;
 
-  // Returns all descendant IDs of a given AS-IS function (to prevent circular parents)
-  const asIsDescendants = (fnId, allFns) => {
-    const result = new Set();
-    const q = [fnId];
-    while (q.length) {
-      const cur = q.shift();
-      allFns.filter(f => f.parent_id === cur).forEach(c => { if (!result.has(c.id)) { result.add(c.id); q.push(c.id); } });
-    }
-    return result;
-  };
-
   // Given a parentId, return the HC and Budget denominator for allocation %
   const asIsParentBase = (parentId) => {
     if (!parentId) return { hc: curTotals.hc, budget: curTotals.budget, label: div.structure_name || 'Division' };
@@ -3883,22 +4012,22 @@ async function renderWorkspace() {
     return { hc: p.current_function_hc || 0, budget: (p.managers_cost || 0) + (p.professionals_cost || 0), label: p.function_name || 'Parent' };
   };
 
-  // Parent dropdown for new rows (fnId='' means self-exclusion irrelevant; exclude descendants of nothing)
-  const renderParentDropdownNew = (currentParentId, rowIdx) => {
-    const opts = asIsFns.map(f =>
-      `<option value="${f.id}" ${currentParentId === f.id ? 'selected' : ''}>${escHtml(f.function_name || 'Unnamed')}</option>`
-    ).join('');
-    return `<div style="margin-bottom:20px;"><span style="${asIsInputLabel}">Parent Function</span><select class="zbod-select w-full" style="padding:8px 10px;font-size:14px;" onchange="app.updateAsIsNewRow('${state.asIsNewRows[rowIdx]?.id}','parentId',this.value);renderWorkspace()"><option value="" ${!currentParentId ? 'selected' : ''}>${escHtml(div.structure_name || 'Main Division / Structure')}</option>${opts}</select></div>`;
+  // Parent Function: every card used to carry the full list of functions, so a long structure built
+  // hundreds of thousands of options. A card now holds the chosen parent only; the full list is
+  // filled in the moment the box is opened (see fillAsIsParentOptions).
+  const asIsById = new Map(asIsFns.map(f => [f.id, f]));
+  const asIsParentSelect = (selfId, currentParentId, onchange) => {
+    const cur = currentParentId && currentParentId !== selfId ? asIsById.get(currentParentId) : null;
+    const fill = 'app.fillAsIsParentOptions(this)';
+    return `<div style="margin-bottom:20px;"><span style="${asIsInputLabel}">Parent Function</span><select class="zbod-select w-full" style="padding:8px 10px;font-size:14px;" data-asis-self="${escHtml(selfId || '')}" onfocus="${fill}" onpointerdown="${fill}" ontouchstart="${fill}" onchange="${onchange}"><option value="" ${!currentParentId ? 'selected' : ''}>${escHtml(div.structure_name || 'Main Division / Structure')}</option>${cur ? `<option value="${cur.id}" selected>${escHtml(cur.function_name || 'Unnamed')}</option>` : ''}</select></div>`;
   };
 
+  // Parent dropdown for new rows
+  const renderParentDropdownNew = (currentParentId, rowIdx) =>
+    asIsParentSelect('', currentParentId, `app.updateAsIsNewRow('${state.asIsNewRows[rowIdx]?.id}','parentId',this.value);renderWorkspace()`);
+
   // Parent dropdown for saved functions
-  const renderParentDropdown = (fn, currentParentId, onchange) => {
-    const descendants = asIsDescendants(fn.id, asIsFns);
-    const opts = asIsFns.filter(f => f.id !== fn.id && !descendants.has(f.id)).map(f =>
-      `<option value="${f.id}" ${currentParentId === f.id ? 'selected' : ''}>${escHtml(f.function_name || 'Unnamed')}</option>`
-    ).join('');
-    return `<div style="margin-bottom:20px;"><span style="${asIsInputLabel}">Parent Function</span><select class="zbod-select w-full" style="padding:8px 10px;font-size:14px;" onchange="${onchange}"><option value="" ${!currentParentId ? 'selected' : ''}>${escHtml(div.structure_name || 'Main Division / Structure')}</option>${opts}</select></div>`;
-  };
+  const renderParentDropdown = (fn, currentParentId, onchange) => asIsParentSelect(fn.id, currentParentId, onchange);
 
   // Build topological order: parents before children, with depth for indentation and a
   // hierarchical number (1, 1.1, 1.2, 2, 2.1 ...) reflecting each function's position under its
@@ -4875,12 +5004,14 @@ function renderPhase3() {
   closeAllFieldHelpPopovers();
   const fns = getFns().filter(f => f.workshop_id === ws.id).sort((a, b) => a.function_number - b.function_number);
 
+  const limitProblems = wfLimitProblems(ws.id);
+  if (!isAsIs) wfSettleMoved(ws.id, limitProblems);
   document.getElementById('phase3-header').innerHTML = `
     <div class="flex items-center gap-4 max-w-7xl mx-auto">
       <button class="zbod-btn-secondary" style="padding:10px 14px;" onclick="app.backToPhase1()">${ICONS.arrowLeft}</button>
       <div class="flex items-center gap-3"><div style="width:32px;height:32px;border-radius:8px;background:rgba(46,100,44,0.1);display:flex;align-items:center;justify-content:center;">${ICONS.target}</div><h1 style="font-family:'Montserrat',sans-serif;font-weight:700;font-size:18px;color:#111827;">${escHtml(div.structure_name)}</h1></div>
     </div>
-    <div class="flex items-center gap-3"><span style="font-size:13px;color:#6b7280;">Phase 2 of 2</span><button onclick="app.confirmQuitPhase()" class="zbod-btn-secondary" style="padding:8px 16px;font-size:13px;">${ICONS.x} Cancel</button></div>`;
+    <div class="flex items-center gap-3">${limitProblems.length ? `<button type="button" class="p3-limit-mark p3-limit-mark--button" title="Manager or professional limit exceeded" aria-label="Manager or professional limit exceeded" aria-expanded="${!!state.limitNoticeOpen}" onclick="app.toggleLimitNotice()">!</button>` : ''}<span style="font-size:13px;color:#6b7280;">Phase 2 of 2</span><button onclick="app.confirmQuitPhase()" class="zbod-btn-secondary" style="padding:8px 16px;font-size:13px;">${ICONS.x} Cancel</button>${limitProblems.length && state.limitNoticeOpen ? wfLimitNoticeHtml(limitProblems) : ''}</div>`;
 
   let html = `<div class="mb-6"><div class="flex items-center gap-2"><h2 style="font-family:'Montserrat',sans-serif;font-weight:700;font-size:24px;color:#111827;margin:0;">Headcount & People Cost Allocation</h2>${renderFieldHelp('p3-title-help', HC_COST_ALLOCATION_TITLE_HELP_QA)}</div><p style="font-size:14px;color:#6b7280;">Allocate headcount and budget targets.</p></div>`;
 
@@ -7555,6 +7686,21 @@ const app = {
     renderMetricReader();
   },
 
+  // Fills a Parent Function box on the structure page with every function it may sit under (all but
+  // itself and its own sub-functions), in the list's order. Done once, when the box is first opened.
+  fillAsIsParentOptions(select) {
+    if (!select || !select.dataset || select.dataset.filled) return;
+    const all = getAsIs().filter(f => f.division_id === state.selectedDivisionId);
+    const self = select.getAttribute('data-asis-self');
+    const skip = self ? getDescendantIds(self, all) : new Set();
+    const chosen = select.value;
+    const rootName = select.options && select.options[0] ? select.options[0].textContent : '';
+    select.innerHTML = `<option value="">${escHtml(rootName)}</option>` + all.filter(f => f.id !== self && !skip.has(f.id))
+      .map(f => `<option value="${f.id}">${escHtml(f.function_name || 'Unnamed')}</option>`).join('');
+    select.value = chosen;
+    select.dataset.filled = '1';
+  },
+
   updateMetricCustom(idx, value) {
     if (isReadOnlyViewer()) return;
     const div = getDivs().find(d => d.id === state.selectedDivisionId);
@@ -7738,12 +7884,14 @@ const app = {
     const SKIP = new Set(['id', 'workshop_id', 'parent_id', 'created_at', 'updated_at']);
     const srcFns = getFns().filter(f => f.workshop_id === src.id).sort((a, b) => a.function_number - b.function_number);
     const idMap = {};
-    srcFns.forEach(f => { idMap[f.id] = addFn(ws.id, f.function_number).id; });
-    srcFns.forEach(f => {
-      const fields = {};
-      Object.keys(f).forEach(k => { if (!SKIP.has(k)) fields[k] = f[k]; });
-      fields.parent_id = f.parent_id && idMap[f.parent_id] ? idMap[f.parent_id] : '';
-      updFn(idMap[f.id], fields);
+    withRowBatch(() => {
+      srcFns.forEach(f => { idMap[f.id] = addFn(ws.id, f.function_number).id; });
+      srcFns.forEach(f => {
+        const fields = {};
+        Object.keys(f).forEach(k => { if (!SKIP.has(k)) fields[k] = f[k]; });
+        fields.parent_id = f.parent_id && idMap[f.parent_id] ? idMap[f.parent_id] : '';
+        updFn(idMap[f.id], fields);
+      });
     });
     state.selectedDivisionId = div.id;
     state.selectedWorkshopId = ws.id;
@@ -7832,7 +7980,7 @@ const app = {
     updWs(id, { status: 'draft' });
     wfCostsToPercents(id);   // normal workshop only: older typed Proposed Costs become exact Cost %
     // Stored 3 = allocation; anything earlier (incl. legacy 2, the old Business Impact step) = merged Phase 1.
-    if (phase === 3) { showPage('phase3'); renderPhase3(); }
+    if (phase === 3) { state.limitNoticeOpen = true; showPage('phase3'); renderPhase3(); }
     else { showPage('phase1'); renderPhase1(); }
   },
 
@@ -8187,7 +8335,16 @@ const app = {
   // Phase 1 (Function ID + Business Impact) now leads straight to allocation. The allocation step
   // keeps its stored workshop.phase value of 3 (existing data and all of its code are untouched);
   // only the labels count it as "Phase 2 of 2".
-  goToPhase3() { updWs(state.selectedWorkshopId, { phase: 3 }); showPage('phase3'); renderPhase3(); },
+  goToPhase3() { state.limitNoticeOpen = true; updWs(state.selectedWorkshopId, { phase: 3 }); showPage('phase3'); renderPhase3(); },
+  toggleLimitNotice() { state.limitNoticeOpen = !state.limitNoticeOpen; renderPhase3(); },
+  convertMovedManagers(parentId) {
+    const done = wfMovedManagersToProfessionals(state.selectedWorkshopId, parentId);
+    if (!done) { renderPhase3(); return; }
+    renderPhase3();
+    const pn = done.parent.proposed_function_name || 'the parent';
+    toast('Managers moved to professionals', { description: `${formatNumber(done.converted)} manager${done.converted === 1 ? ' is' : 's are'} now counted as professional${done.converted === 1 ? '' : 's'}.`
+      + (done.parentProf === null ? '' : ` ${pn} now has ${formatNumber(done.parentProf)} professionals.`) });
+  },
   backToPhase1() { cleanupPhase3Sticky(); updWs(state.selectedWorkshopId, { phase: 1 }); showPage('phase1'); renderPhase1(); },
 
   // === PHASE 3 ===
@@ -8220,9 +8377,13 @@ const app = {
       const plural = n => `${noun}${Number(n) === 1 ? '' : 's'}`;
       if (room && parsed > room.left && parsed > (was || 0)) {
         const pn = room.parent.proposed_function_name || 'the parent';
-        toast('Not saved', { type: 'error', description: room.left <= 0
+        toast('Not saved', { type: 'error', description: room.limit <= 0
+          ? `${pn} has no ${noun}s, so its sub-functions cannot have any.`
+          : room.left <= 0
           ? `No ${noun}s left in ${pn}: all ${formatNumber(room.limit)} are already allocated to its sub-functions.`
-          : `Only ${formatNumber(room.left)} ${plural(room.left)} left in ${pn}: it has ${formatNumber(room.limit)}${room.limit - room.left > 0 ? `, and ${formatNumber(room.limit - room.left)} ${room.limit - room.left === 1 ? 'is' : 'are'} already allocated to its other sub-functions` : ''}.` });
+          : room.limit - room.left > 0
+            ? `Only ${formatNumber(room.left)} ${plural(room.left)} left in ${pn}: it has ${formatNumber(room.limit)}, and ${formatNumber(room.limit - room.left)} ${room.limit - room.left === 1 ? 'is' : 'are'} already allocated to its other sub-functions.`
+            : `${pn} has only ${formatNumber(room.limit)} ${plural(room.limit)}.` });
         renderPhase3();
         return;
       }
@@ -8241,7 +8402,7 @@ const app = {
       : field === 'cost_allocation_percent' && parsed !== null ? { proposed_budget_manual: false }
       : {};
     if (field === 'cost_allocation_percent' && parsed !== null) delete state.phase3Values[fnId].proposed_budget;
-    updFn(fnId, { [field]: parsed, ...extra });
+    updFn(fnId, { [field]: parsed, ...extra }, { checkLimit: true });
     recomputeAndSaveAllCascaded(state.selectedWorkshopId, state.phase3Values);
     renderPhase3();
   },
@@ -9886,6 +10047,69 @@ function reportSchemaGap(table, column) {
   toast('Bazada sütun çatışmır', { type: 'error', description: `${table}.${column} buluda yazılmır — bu dəyər başqa kompüterdə görünməyəcək. Supabase SQL Editor-da supabase_*.sql faylları icra edilməlidir.` });
 }
 
+// supabase.js did not send a change because the cloud has moved on (see "writes from a page that is
+// behind the cloud"). This computer's copy is brought in line with the cloud, a page showing something
+// that is finished or gone is left, and the user is told once.
+const blockedNotes = new Map();
+function reportBlockedWrite(info) {
+  if (!info) return;
+  const { reason, table, id } = info;
+  const inWorkshop = ['phase1', 'phase3', 'review'].includes(state.currentPage);
+  const leaveWorkshop = () => {
+    state.fnModal = null; renderFunctionModal(); cleanupPhase3Sticky(); hideConfirmDialog();
+    state.phase3Values = {}; state.selectedWorkshopId = null;
+    showPage('workspace'); renderWorkspace();
+  };
+  const redraw = () => {
+    if (state.currentPage === 'phase3') renderPhase3();
+    else if (state.currentPage === 'phase1') renderPhase1();
+    else if (state.currentPage === 'workspace') renderWorkspace();
+  };
+  let text = '';
+  if (reason === 'completed') {
+    lsSet(LS.workshops, getWs().map(w => w.id === id ? { ...w, ...info.row } : w));
+    if (Array.isArray(info.rows)) lsSet(LS.functions, [...getFns().filter(f => f.workshop_id !== id), ...info.rows]);
+    if (state.selectedWorkshopId === id && inWorkshop) leaveWorkshop();
+    text = 'This workshop was completed on another computer. Your last change was not saved; the completed workshop is unchanged.';
+  } else if (reason === 'gone' && table === 'divisions') {
+    const wsIds = new Set(getWs().filter(w => w.division_id === id).map(w => w.id));
+    const wasHere = state.selectedDivisionId === id && !['divisions', 'landing', 'signin'].includes(state.currentPage);
+    lsSet(LS.divisions, getDivs().filter(d => d.id !== id));
+    lsSet(LS.functions, getFns().filter(f => !wsIds.has(f.workshop_id)));
+    lsSet(LS.workshops, getWs().filter(w => w.division_id !== id));
+    lsSet(LS.asIs, getAsIs().filter(f => f.division_id !== id));
+    if (wasHere) { state.fnModal = null; renderFunctionModal(); cleanupPhase3Sticky(); state.selectedDivisionId = null; showPage('divisions'); renderDivisions(); }
+    text = 'This structure was deleted on another computer, or is no longer assigned to you. Your last change was not saved.';
+  } else if (reason === 'gone' && table === 'workshops') {
+    lsSet(LS.functions, getFns().filter(f => f.workshop_id !== id));
+    lsSet(LS.workshops, getWs().filter(w => w.id !== id));
+    if (state.selectedWorkshopId === id && inWorkshop) leaveWorkshop();
+    else if (state.currentPage === 'workspace') renderWorkspace();
+    text = 'This workshop was deleted on another computer. Your last change was not saved.';
+  } else if (reason === 'gone') {
+    const key = table === 'as_is_functions' ? LS.asIs : LS.functions;
+    lsSet(key, lsGet(key, []).filter(x => x.id !== id));
+    redraw();
+    text = 'This function was deleted on another computer. Your last change was not saved.';
+  } else if (reason === 'limit') {
+    // the cloud's numbers for every function of the workshop, then the derived figures again
+    const theirs = new Map((info.rows || []).map(r => [r.id, r]));
+    lsSet(LS.functions, getFns().map(f => {
+      const r = theirs.get(f.id);
+      return r && !window.zbodSupabase.sbOutboxHas('workshop_functions', f.id) ? { ...f, manager_count: r.manager_count ?? null, professional_count: r.professional_count ?? null } : f;
+    }));
+    theirs.forEach((r, fid) => { const raw = (state.phase3Values || {})[fid]; if (raw) { delete raw.manager_count; delete raw.professional_count; } });
+    recomputeAndSaveAllCascaded(info.workshopId, state.phase3Values || {});
+    if (state.currentPage === 'phase3') renderPhase3();
+    const noun = WF_COUNT_NOUN[info.field] || 'number';
+    text = `Someone else allocated ${noun}s at the same time, so there is no longer room for this number. The latest figures are shown.`;
+  } else return;
+  const note = `${reason}|${id}`;
+  if (Date.now() - (blockedNotes.get(note) || 0) < 15000) return;
+  blockedNotes.set(note, Date.now());
+  toast('Not saved', { type: 'error', description: text });
+}
+
 // Another person changed the same row at the same time; supabase.js kept both changes (see
 // sbPatchRow). This computer's copy takes the cloud's merged row, and the user is told once a minute.
 let lastRebaseNoteAt = 0;
@@ -9922,6 +10146,10 @@ document.addEventListener('DOMContentLoaded', () => {
     window.zbodSupabase.sbSetSchemaGapHandler(reportSchemaGap);
     window.zbodSupabase.sbSetParentResolver(resolveSyncParents);
     if (window.zbodSupabase.sbSetRebasedHandler) window.zbodSupabase.sbSetRebasedHandler(reportSyncRebased);
+    if (window.zbodSupabase.sbSetBlockedHandler) {
+      window.zbodSupabase.sbSetBlockedHandler(reportBlockedWrite);
+      window.zbodSupabase.sbSetLocalWorkshopStatus(id => (getWs().find(w => w.id === id) || {}).status);
+    }
   }
   app.init();
 });
